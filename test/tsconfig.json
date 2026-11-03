@@ -1,0 +1,10 @@
+// Type settings for the tests: adds Jest and Node globals without exposing
+// them to the app code. Checked by `npm run typecheck`.
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["jest", "node"]
+  },
+  "include": ["./**/*", "../App.tsx", "../src/**/*", "../robot-mock/server.d.ts"],
+  "exclude": []
+}

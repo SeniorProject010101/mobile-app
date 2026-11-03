@@ -1,6 +1,13 @@
-# Hello World — React Native (TypeScript)
+# Robot Car Controller — React Native (TypeScript)
 
-A minimal React Native app, built with [Expo](https://expo.dev) and TypeScript, that shows **"Hello, world"** on the screen.
+A React Native app, built with [Expo](https://expo.dev) and TypeScript, for driving a
+rear-wheel-drive robot car. It has:
+
+- a **steering slider** that turns the front wheels from 45° left to 45° right (center = straight)
+- a **forward arrow button** that drives the car while held down and stops on release
+- a **drive toggle** that keeps the car moving forward hands-free, so you can steer while driving
+- a robot address box and connection light
+- an HTTP client for the robot's API, plus a mock robot server for testing without hardware
 
 ## Prerequisites
 
@@ -45,7 +52,60 @@ npm run ios        # iOS Simulator (macOS + Xcode required)
 npm run android    # Android emulator (Android Studio required)
 ```
 
-You should see **Hello, world** centered on the screen.
+### Testing without the robot
+
+In a second terminal (venv activated), start the mock robot:
+
+```bash
+npm run mock-robot     # listens on http://localhost:8000 and prints each command
+```
+
+The app's connection light turns green. Move the slider or hold the arrow and watch the
+mock's output. On a phone (Expo Go), set the address box to your computer's LAN IP,
+e.g. `http://192.168.1.20:8000`, since `localhost` on the phone means the phone itself.
+
+## Tests
+
+```bash
+npm test             # feature tests for the app and the mock robot (~3 s)
+npm run test:build   # type check + Expo health check + web/iOS/Android bundles
+```
+
+See `test/README.md` for what each test file covers.
+
+## Robot API
+
+The app sends JSON over HTTP. The real robot (for example a Raspberry Pi) needs to serve
+these endpoints. `robot-mock/server.js` is a working reference.
+
+| Method | Path | Body | Meaning |
+| --- | --- | --- | --- |
+| `GET` | `/status` | none | Health check. Polled every 2 s for the connection light. |
+| `POST` | `/steering` | `{"angle": -45..45, "seq": n}` | Front-wheel angle in degrees. Negative = left, `0` = straight, positive = right. |
+| `POST` | `/drive` | `{"command": "forward" \| "stop", "seq": n}` | Run or stop the rear wheels. |
+
+Every endpoint replies with the robot's state:
+`{"ok": true, "steeringAngle": 0, "driving": "stop"}`.
+
+Rules the robot should follow:
+
+- **Driving controls:** the car drives while the arrow is held *or* the drive toggle is on.
+  The toggle leaves the user's finger free to steer while moving (a phone screen only lets one
+  control respond to a finger at a time, so you can't hold the arrow and drag the slider together).
+- **Heartbeat / watchdog:** while driving, the app re-sends `forward` every 200 ms.
+  The robot should stop on its own if no `forward` arrives for 500 ms. That way the car stops
+  if the phone disconnects or the app crashes mid-drive.
+- **Sequence numbers:** each command has a `seq` that only goes up. Requests can arrive out
+  of order, so the robot should ignore a command whose `seq` is not higher than the last one
+  it applied on that endpoint. Otherwise a late `forward` landing after `stop` would restart the car.
+- **Steering updates** are sent at most every 100 ms while dragging, and the final position is
+  always sent.
+- **CORS:** the web version of the app runs on a different origin, so the robot must send
+  `Access-Control-Allow-Origin: *` and answer `OPTIONS` preflight requests (see the mock).
+- The app also sends `stop` when it goes into the background.
+
+Timings, angle limit, endpoint paths and the default robot address live in
+`src/api/config.ts`.
 
 ## Why both `requirements.txt` and `package.json`?
 
@@ -58,7 +118,17 @@ virtual environment, so the whole toolchain stays contained in `.venv/`.
 
 | File | Purpose |
 | --- | --- |
-| `App.tsx` | The screen that renders "Hello, world" |
+| `App.tsx` | Controller screen (address box, wheel diagram, slider, drive button, drive toggle) |
+| `src/components/SteeringSlider.tsx` | Steering slider (works on web and phone, no extra libraries) |
+| `src/components/DriveButton.tsx` | Hold-to-drive forward arrow |
+| `src/components/DriveToggle.tsx` | Tap-on / tap-off drive toggle |
+| `src/components/WheelIndicator.tsx` | Top-down car sketch showing the wheel angle |
+| `src/hooks/useRobotController.ts` | Steering rate limit, drive heartbeat, connection check |
+| `src/api/robotApi.ts` | HTTP client for the robot endpoints |
+| `src/api/config.ts` | Robot address, endpoint paths, angle limit, timings |
+| `robot-mock/server.js` | Mock robot server for testing (`npm run mock-robot`) |
+| `test/` | Automated tests (`npm test`, `npm run test:build`). See `test/README.md` |
+| `jest.config.js` | Test runner settings |
 | `index.ts` | Registers `App` as the root component |
 | `app.json` | Expo app config (name, icons, etc.) |
 | `package.json` | JavaScript dependencies and run scripts |
