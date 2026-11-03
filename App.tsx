@@ -1,7 +1,9 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { DEFAULT_ROBOT_URL, MAX_STEERING_ANGLE } from './src/api/config';
+import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { MAX_STEERING_ANGLE } from './src/api/config';
+import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
+import { isLoopbackUrl } from './src/api/robotAddress';
 import { DriveButton } from './src/components/DriveButton';
 import { DriveToggle } from './src/components/DriveToggle';
 import { SteeringSlider } from './src/components/SteeringSlider';
@@ -15,12 +17,19 @@ const CONNECTION_LABEL: Record<ConnectionState, { text: string; color: string }>
 };
 
 export default function App() {
-  const [robotUrl, setRobotUrl] = useState(DEFAULT_ROBOT_URL);
-  const [urlDraft, setUrlDraft] = useState(DEFAULT_ROBOT_URL);
+  const [defaultUrl] = useState(getDefaultRobotUrl);
+  const [robotUrl, setRobotUrl] = useState(defaultUrl);
+  const [urlDraft, setUrlDraft] = useState(defaultUrl);
   const robot = useRobotController(robotUrl);
   const status = CONNECTION_LABEL[robot.connection];
+  // On a phone, "localhost" is the phone itself, so it can never reach the robot.
+  const phoneLoopback = Platform.OS !== 'web' && isLoopbackUrl(robotUrl);
 
-  const applyUrl = () => setRobotUrl(urlDraft.trim() || DEFAULT_ROBOT_URL);
+  const applyUrl = () => {
+    const next = urlDraft.trim() || defaultUrl;
+    setUrlDraft(next);
+    setRobotUrl(next);
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.container} scrollEnabled={!robot.driving}>
@@ -41,6 +50,12 @@ export default function App() {
         keyboardType="url"
         placeholder="http://robot-ip:8000"
       />
+      {phoneLoopback && (
+        <Text style={styles.warning}>
+          On a phone, "localhost" means the phone itself. Enter the robot's IP address, or your
+          computer's IP address if you're using the mock robot.
+        </Text>
+      )}
       {robot.lastError && <Text style={styles.error}>Last request failed: {robot.lastError}</Text>}
 
       <View style={styles.indicator}>
@@ -97,6 +112,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   error: { marginTop: 6, color: '#dc2626', fontSize: 12 },
+  warning: { marginTop: 6, maxWidth: 420, color: '#b45309', fontSize: 12, textAlign: 'center' },
   indicator: { marginVertical: 24 },
   section: { width: '100%', maxWidth: 420 },
   sectionTitle: { fontSize: 14, fontWeight: '700', color: '#6b7280', marginBottom: 4, textTransform: 'uppercase' },

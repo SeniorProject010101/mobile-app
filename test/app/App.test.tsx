@@ -3,7 +3,10 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import App from '../../App';
-import { DEFAULT_ROBOT_URL, DRIVE_HEARTBEAT_MS, STEERING_SEND_INTERVAL_MS } from '../../src/api/config';
+import { DRIVE_HEARTBEAT_MS, STEERING_SEND_INTERVAL_MS } from '../../src/api/config';
+import { getDefaultRobotUrl } from '../../src/api/defaultRobotUrl';
+
+const DEFAULT_ROBOT_URL = getDefaultRobotUrl();
 import { FakeFetch, installFakeFetch, jsonResponse } from '../helpers/fakeFetch';
 
 let fake: FakeFetch;

@@ -1,8 +1,13 @@
 // Shared settings for talking to the robot car.
-// Change DEFAULT_ROBOT_URL to the robot's address once it is on the network
-// (it can also be changed from inside the app).
+//
+// Starting robot address (see robotAddress.ts):
+//   - web: the same computer the page came from, port ROBOT_PORT
+//   - phone (Expo Go): the computer running Expo, port ROBOT_PORT
+//   - to use a fixed address instead (e.g. the real robot), start Expo with
+//     EXPO_PUBLIC_ROBOT_URL=http://<robot-ip>:8000
+// It can always be changed in the app's address box.
 
-export const DEFAULT_ROBOT_URL = 'http://localhost:8000';
+export const ROBOT_PORT = 8000;
 
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;

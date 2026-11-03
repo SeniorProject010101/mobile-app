@@ -57,12 +57,23 @@ npm run android    # Android emulator (Android Studio required)
 In a second terminal (venv activated), start the mock robot:
 
 ```bash
-npm run mock-robot     # listens on http://localhost:8000 and prints each command
+npm run mock-robot     # listens on port 8000 and prints each command
 ```
 
 The app's connection light turns green. Move the slider or hold the arrow and watch the
-mock's output. On a phone (Expo Go), set the address box to your computer's LAN IP,
-e.g. `http://192.168.1.20:8000`, since `localhost` on the phone means the phone itself.
+mock's output.
+
+**Robot address:** the app picks a starting address automatically:
+
+- Web app: `http://localhost:8000` (the same computer).
+- Phone in Expo Go: your computer's network address, e.g. `http://192.168.1.20:8000`.
+  `localhost` would not work on the phone, because there it means the phone itself.
+  The mock robot prints this address when it starts ("Phones on the same Wi-Fi").
+- Real robot: type its address into the box, or start Expo with
+  `EXPO_PUBLIC_ROBOT_URL=http://<robot-ip>:8000 npm start`.
+
+If the phone still can't connect: make sure it's on the same Wi-Fi as the computer, don't use
+`--tunnel` mode, and allow `node` through the macOS firewall if asked.
 
 ## Tests
 
@@ -104,8 +115,7 @@ Rules the robot should follow:
   `Access-Control-Allow-Origin: *` and answer `OPTIONS` preflight requests (see the mock).
 - The app also sends `stop` when it goes into the background.
 
-Timings, angle limit, endpoint paths and the default robot address live in
-`src/api/config.ts`.
+Timings, angle limit, endpoint paths and the robot port live in `src/api/config.ts`.
 
 ## Why both `requirements.txt` and `package.json`?
 
@@ -125,7 +135,9 @@ virtual environment, so the whole toolchain stays contained in `.venv/`.
 | `src/components/WheelIndicator.tsx` | Top-down car sketch showing the wheel angle |
 | `src/hooks/useRobotController.ts` | Steering rate limit, drive heartbeat, connection check |
 | `src/api/robotApi.ts` | HTTP client for the robot endpoints |
-| `src/api/config.ts` | Robot address, endpoint paths, angle limit, timings |
+| `src/api/config.ts` | Robot port, endpoint paths, angle limit, timings |
+| `src/api/robotAddress.ts` | Picks the starting robot address for web vs. phone |
+| `src/api/defaultRobotUrl.ts` | Reads the device info that `robotAddress.ts` needs |
 | `robot-mock/server.js` | Mock robot server for testing (`npm run mock-robot`) |
 | `test/` | Automated tests (`npm test`, `npm run test:build`). See `test/README.md` |
 | `jest.config.js` | Test runner settings |

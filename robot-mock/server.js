@@ -116,10 +116,25 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
 
 module.exports = { createRobotServer, MAX_STEERING_ANGLE };
 
+/** This computer's addresses on the local network (what a phone on the same Wi-Fi uses). */
+function lanAddresses() {
+  return Object.values(require('os').networkInterfaces())
+    .flat()
+    .filter((a) => a && a.family === 'IPv4' && !a.internal)
+    .map((a) => a.address);
+}
+
+module.exports.lanAddresses = lanAddresses;
+
 if (require.main === module) {
-  const PORT = Number(process.env.PORT) || 8000;
-  createRobotServer().listen(PORT, '0.0.0.0', () => {
-    defaultLog(`Mock robot listening on http://0.0.0.0:${PORT}`);
+  const PORT = process.env.PORT ? Number(process.env.PORT) : 8000; // PORT=0 picks any free port
+  // 0.0.0.0 = accept connections from other devices (phones), not just this computer.
+  const server = createRobotServer();
+  server.listen(PORT, '0.0.0.0', () => {
+    const { port } = server.address();
+    defaultLog(`Mock robot listening on port ${port}`);
+    defaultLog(`  This computer:            http://localhost:${port}`);
+    for (const ip of lanAddresses()) defaultLog(`  Phones on the same Wi-Fi: http://${ip}:${port}`);
     defaultLog('Endpoints: GET /status, POST /steering {angle}, POST /drive {command}');
   });
 }

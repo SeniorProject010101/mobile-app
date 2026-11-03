@@ -10,3 +10,6 @@ export interface RobotServerOptions {
 
 export function createRobotServer(options?: RobotServerOptions): Server;
 export const MAX_STEERING_ANGLE: number;
+
+/** This computer's IPv4 addresses on the local network. */
+export function lanAddresses(): string[];
