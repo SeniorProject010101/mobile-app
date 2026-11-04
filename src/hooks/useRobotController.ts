@@ -1,10 +1,10 @@
-// Connects the controller UI to the robot API: turns held arrows into steering
-// and drive commands, rate-limits steering updates, keeps the drive command
-// alive while an arrow is held, and checks the connection.
+// Connects the controller UI to the robot (through rosbridge): turns held
+// arrows into steering and drive commands, rate-limits steering updates, keeps
+// the drive command alive while an arrow is held, and checks the connection.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { clampAngle, DriveCommand, getStatus, sendDrive, setSteering } from '../api/robotApi';
+import { ApiResult, clampAngle, DriveCommand, RobotLink, RobotStatus } from '../api/robotApi';
 import {
   DRIVE_HEARTBEAT_MS,
   STATUS_POLL_MS,
@@ -13,7 +13,7 @@ import {
   STEERING_TICK_MS,
 } from '../api/config';
 
-export type ConnectionState = 'checking' | 'connected' | 'disconnected';
+export type ConnectionState = 'checking' | RobotStatus;
 
 export type Arrow = 'up' | 'down' | 'left' | 'right' | 'center';
 /** Which D-pad buttons are being held right now. Several can be held at once. */
@@ -54,23 +54,67 @@ export function useRobotController(robotUrl: string) {
   const [lastError, setLastError] = useState<string | null>(null);
   const [arrows, setArrows] = useState<ArrowState>(NO_ARROWS);
 
-  const urlRef = useRef(robotUrl);
-  urlRef.current = robotUrl;
+  // ---- Connection (one rosbridge link per robot address) ----
+  const linkRef = useRef<RobotLink | null>(null);
 
-  const report = useCallback((result: { ok: boolean; error?: string }) => {
-    setLastError(result.ok ? null : result.error ?? 'request failed');
+  useEffect(() => {
+    let cancelled = false;
+    setConnection('checking');
+    setLastError(null);
+    const check = async () => {
+      const status = await link.checkStatus();
+      if (!cancelled) setConnection(status);
+    };
+    const link = new RobotLink(robotUrl, {
+      onOpen: () => {
+        if (cancelled) return;
+        setLastError(null);
+        check();
+      },
+      onClose: () => {
+        if (!cancelled) setConnection('disconnected');
+      },
+      onError: (message) => {
+        if (!cancelled) setLastError(message);
+      },
+    });
+    linkRef.current = link;
+    const id = setInterval(() => {
+      if (link.isOpen) check();
+    }, STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+      link.close(); // also tells the car to stop if it was moving
+      if (linkRef.current === link) linkRef.current = null;
+    };
+  }, [robotUrl]);
+
+  // Errors stay on screen until the connection is re-made or rosbridge reports another one.
+  const report = useCallback((result: ApiResult<unknown>) => {
+    if (!result.ok) setLastError(result.error);
   }, []);
+
+  // Every message carries both the wheel angle and the drive direction.
+  const latestAngle = useRef(0);
+  const send = useCallback(
+    (drive: DriveCommand) => {
+      const link = linkRef.current;
+      if (link) report(link.sendCommand(latestAngle.current, drive));
+    },
+    [report],
+  );
 
   // ---- Steering (rate-limited, always sends the final value) ----
   const lastSteerSent = useRef(0);
   const pendingSteer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestAngle = useRef(0);
+  const driveRef = useRef<DriveCommand>('stop');
 
   const flushSteering = useCallback(() => {
     pendingSteer.current = null;
     lastSteerSent.current = Date.now();
-    setSteering(urlRef.current, latestAngle.current).then(report);
-  }, [report]);
+    send(driveRef.current);
+  }, [send]);
 
   const setSteeringAngle = useCallback(
     (angle: number) => {
@@ -106,21 +150,20 @@ export function useRobotController(robotUrl: string) {
 
   // ---- Drive ----
   const drive = driveFor(arrows);
+  driveRef.current = drive;
   const stopAll = useCallback(() => setArrows(NO_ARROWS), []);
 
   // While driving, re-send the command now and then as a heartbeat.
   // When driving ends, changes direction, or the screen unmounts, send "stop".
   useEffect(() => {
     if (drive === 'stop') return;
-    sendDrive(urlRef.current, drive).then(report);
-    const id = setInterval(() => {
-      sendDrive(urlRef.current, drive).then(report);
-    }, DRIVE_HEARTBEAT_MS);
+    send(drive);
+    const id = setInterval(() => send(drive), DRIVE_HEARTBEAT_MS);
     return () => {
       clearInterval(id);
-      sendDrive(urlRef.current, 'stop').then(report);
+      send('stop');
     };
-  }, [drive, report]);
+  }, [drive, send]);
 
   // Stop the car if the app is backgrounded.
   useEffect(() => {
@@ -132,22 +175,6 @@ export function useRobotController(robotUrl: string) {
       if (pendingSteer.current) clearTimeout(pendingSteer.current);
     };
   }, [stopAll]);
-
-  // ---- Connection check ----
-  useEffect(() => {
-    let cancelled = false;
-    setConnection('checking');
-    const check = async () => {
-      const result = await getStatus(robotUrl);
-      if (!cancelled) setConnection(result.ok ? 'connected' : 'disconnected');
-    };
-    check();
-    const id = setInterval(check, STATUS_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [robotUrl]);
 
   return {
     steeringAngle,

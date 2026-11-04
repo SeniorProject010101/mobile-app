@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_STEERING_ANGLE } from './src/api/config';
 import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
-import { isLoopbackUrl } from './src/api/robotAddress';
+import { isLoopbackUrl, normalizeRobotUrl } from './src/api/robotAddress';
 import { DPad } from './src/components/DPad';
 import { SteeringSlider } from './src/components/SteeringSlider';
 import { WheelIndicator } from './src/components/WheelIndicator';
@@ -13,6 +13,7 @@ import type { DriveCommand } from './src/api/robotApi';
 const CONNECTION_LABEL: Record<ConnectionState, { text: string; color: string }> = {
   checking: { text: 'Checking…', color: '#f59e0b' },
   connected: { text: 'Connected', color: '#16a34a' },
+  'no-driver': { text: 'Connected to rosbridge, but the car driver is not running', color: '#f59e0b' },
   disconnected: { text: 'Not connected', color: '#dc2626' },
 };
 
@@ -32,7 +33,7 @@ export default function App() {
   const phoneLoopback = Platform.OS !== 'web' && isLoopbackUrl(robotUrl);
 
   const applyUrl = () => {
-    const next = urlDraft.trim() || defaultUrl;
+    const next = normalizeRobotUrl(urlDraft) || defaultUrl;
     setUrlDraft(next);
     setRobotUrl(next);
   };
@@ -55,7 +56,7 @@ export default function App() {
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
-        placeholder="http://robot-ip:8000"
+        placeholder="ws://robot-ip:9090"
       />
       {phoneLoopback && (
         <Text style={styles.warning}>
@@ -63,7 +64,7 @@ export default function App() {
           computer's IP address if you're using the mock robot.
         </Text>
       )}
-      {robot.lastError && <Text style={styles.error}>Last request failed: {robot.lastError}</Text>}
+      {robot.lastError && <Text style={styles.error}>Robot error: {robot.lastError}</Text>}
 
       <View style={styles.indicator}>
         <WheelIndicator angle={robot.steeringAngle} drive={robot.drive} />

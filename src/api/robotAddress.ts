@@ -5,6 +5,8 @@
 // itself. When the app is loaded from a computer (Expo Go), that computer's
 // network address is known, so the phone defaults to the mock robot there.
 //
+// Addresses are rosbridge WebSocket URLs: ws://<host>:9090.
+//
 // Pure functions only (no React Native imports) so they can be tested anywhere.
 
 import { ROBOT_PORT } from './config';
@@ -45,18 +47,37 @@ export function isLoopbackUrl(url: string): boolean {
   return host !== null && LOOPBACK.test(host);
 }
 
-export function defaultRobotUrl({ envUrl, platform, hostUri, webHostname, port = ROBOT_PORT }: AddressInputs): string {
-  if (envUrl && envUrl.trim()) return envUrl.trim();
+/**
+ * Tidies what someone typed into a rosbridge address:
+ *   "192.168.1.5"              -> "ws://192.168.1.5:9090"
+ *   "http://192.168.1.5:9090"  -> "ws://192.168.1.5:9090"   (https -> wss)
+ *   "ws://robot.local:9090"    -> unchanged
+ */
+export function normalizeRobotUrl(input: string, port = ROBOT_PORT): string {
+  const text = input.trim();
+  if (!text) return text;
+  const scheme = text.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1].toLowerCase();
+  if (scheme === 'http') return 'ws://' + text.slice('http://'.length);
+  if (scheme === 'https') return 'wss://' + text.slice('https://'.length);
+  if (scheme) return text;
+  // No scheme: add ws://, and the rosbridge port if none was given.
+  const hostAndPort = text.split('/')[0];
+  const hasPort = /\]:\d+$|^[^:\]]+:\d+$/.test(hostAndPort);
+  return `ws://${text}${hasPort ? '' : `:${port}`}`;
+}
 
-  const fallback = `http://localhost:${port}`;
+export function defaultRobotUrl({ envUrl, platform, hostUri, webHostname, port = ROBOT_PORT }: AddressInputs): string {
+  if (envUrl && envUrl.trim()) return normalizeRobotUrl(envUrl, port);
+
+  const fallback = `ws://localhost:${port}`;
 
   if (platform === 'web') {
-    return webHostname ? `http://${webHostname}:${port}` : fallback;
+    return webHostname ? `ws://${webHostname}:${port}` : fallback;
   }
 
   const devHost = hostFromHostUri(hostUri);
   if (devHost && !TUNNEL.test(devHost) && !LOOPBACK.test(devHost)) {
-    return `http://${devHost}:${port}`;
+    return `ws://${devHost}:${port}`;
   }
   return fallback;
 }

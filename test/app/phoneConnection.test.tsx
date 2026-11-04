@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import App from '../../App';
-import { installFakeFetch } from '../helpers/fakeFetch';
+import { installFakeBridge } from '../helpers/fakeBridge';
 import { fingers } from '../helpers/fingers';
 
 // Expo's real Constants object is read-only, so swap in an editable one.
@@ -20,21 +20,22 @@ afterEach(() => jest.restoreAllMocks());
 async function renderOn(platform: 'ios' | 'android' | 'web', hostUri?: string) {
   jest.replaceProperty(Platform, 'OS', platform);
   deviceInfo.expoConfig = { hostUri };
-  const fake = installFakeFetch();
+  const fake = installFakeBridge();
   await render(<App />);
-  await act(async () => {});
+  await settle();
   return fake;
 }
 
-const urlInput = () => screen.getByPlaceholderText('http://robot-ip:8000');
+/** Lets the fake connection open and answer the driver check. */
+const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
+const urlInput = () => screen.getByPlaceholderText('ws://robot-ip:9090');
 
 describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
   it("connects to the mock robot on the computer, not to the phone's own localhost", async () => {
     const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
 
-    expect(urlInput()).toHaveDisplayValue(`http://${COMPUTER_IP}:8000`);
-    expect(fake.statusChecks()[0].url).toBe(`http://${COMPUTER_IP}:8000/status`);
-    expect(fake.requests.every((r) => !r.url.includes('localhost'))).toBe(true);
+    expect(urlInput()).toHaveDisplayValue(`ws://${COMPUTER_IP}:9090`);
+    expect(fake.sockets.map((s) => s.url)).toEqual([`ws://${COMPUTER_IP}:9090`]);
     expect(screen.getByText('Connected')).toBeOnTheScreen();
     expect(screen.queryByText(LOCALHOST_WARNING)).not.toBeOnTheScreen();
   });
@@ -47,18 +48,18 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
     await finger.lift(2);
     await finger.lift(1);
 
-    const commands = fake.requests.filter((r) => r.method === 'POST');
-    expect(commands.length).toBeGreaterThanOrEqual(3);
-    commands.forEach((r) => expect(r.url.startsWith(`http://${COMPUTER_IP}:8000/`)).toBe(true));
+    const commands = fake.sent.filter((m) => m.op === 'publish');
+    expect(commands.length).toBeGreaterThanOrEqual(2);
+    commands.forEach((m) => expect(m.url).toBe(`ws://${COMPUTER_IP}:9090`));
   });
 
   it('warns if "localhost" is typed into the address box', async () => {
     await renderOn(platform, `${COMPUTER_IP}:8081`);
-    await fireEvent.changeText(urlInput(), 'http://localhost:8000');
+    await fireEvent.changeText(urlInput(), 'ws://localhost:9090');
     await fireEvent(urlInput(), 'submitEditing');
     expect(screen.getByText(LOCALHOST_WARNING)).toBeOnTheScreen();
 
-    await fireEvent.changeText(urlInput(), `http://${COMPUTER_IP}:8000`);
+    await fireEvent.changeText(urlInput(), `ws://${COMPUTER_IP}:9090`);
     await fireEvent(urlInput(), 'submitEditing');
     expect(screen.queryByText(LOCALHOST_WARNING)).not.toBeOnTheScreen();
   });
@@ -67,12 +68,12 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
     await renderOn(platform, `${COMPUTER_IP}:8081`);
     await fireEvent.changeText(urlInput(), '');
     await fireEvent(urlInput(), 'submitEditing');
-    expect(urlInput()).toHaveDisplayValue(`http://${COMPUTER_IP}:8000`);
+    expect(urlInput()).toHaveDisplayValue(`ws://${COMPUTER_IP}:9090`);
   });
 
   it('warns when no computer address is available and it had to fall back to localhost', async () => {
     await renderOn(platform, undefined);
-    expect(urlInput()).toHaveDisplayValue('http://localhost:8000');
+    expect(urlInput()).toHaveDisplayValue('ws://localhost:9090');
     expect(screen.getByText(LOCALHOST_WARNING)).toBeOnTheScreen();
   });
 });
@@ -80,7 +81,7 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
 describe('in the web browser on the computer', () => {
   it('keeps using localhost without a warning (it is the same computer)', async () => {
     const fake = await renderOn('web', `${COMPUTER_IP}:8081`);
-    expect(fake.statusChecks()[0].url).toMatch(/^http:\/\/localhost:8000\/status$/);
+    expect(fake.socket().url).toBe('ws://localhost:9090');
     expect(screen.queryByText(LOCALHOST_WARNING)).not.toBeOnTheScreen();
   });
 });

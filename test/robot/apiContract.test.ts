@@ -1,73 +1,105 @@
-// The app's real API client talking to the mock robot over real HTTP.
-// If the app and the robot ever disagree about the API, this fails.
+// The app's real robot link talking to the mock rosbridge over a real WebSocket.
+// If the app and the robot ever disagree about the protocol, units or signs, this fails.
 
-import http from 'http';
 import type { AddressInfo } from 'net';
+import { WebSocketServer } from 'ws';
 import { REQUEST_TIMEOUT_MS } from '../../src/api/config';
-import { getStatus, sendDrive, setSteering } from '../../src/api/robotApi';
-import { WATCHDOG_MS, sleep, useMockRobot } from './helpers';
+import { RobotLink } from '../../src/api/robotApi';
+import { WATCHDOG_MS, sleep, useMockRobot, waitFor } from './helpers';
 
-const robot = useMockRobot();
+const mock = useMockRobot();
+let links: RobotLink[] = [];
 
-it('reads the robot status', async () => {
-  expect(await getStatus(robot.url)).toEqual({
-    ok: true,
-    data: { ok: true, steeringAngle: 0, driving: 'stop' },
-  });
+afterEach(() => {
+  links.forEach((l) => l.close());
+  links = [];
 });
 
-it('steers the robot, capped at 45°', async () => {
-  expect(await setSteering(robot.url, -25)).toMatchObject({ ok: true, data: { steeringAngle: -25 } });
-  expect(await setSteering(robot.url, 90)).toMatchObject({ ok: true, data: { steeringAngle: 45 } });
+async function connect(url = mock.url) {
+  const errors: string[] = [];
+  const link = new RobotLink(url, { onError: (e) => errors.push(e) });
+  links.push(link);
+  await waitFor(() => link.isOpen);
+  return { link, errors };
+}
+
+/** Waits until the mock car reaches a state. */
+const carReaches = (expected: Partial<typeof mock.robot.state>) =>
+  waitFor(() => Object.entries(expected).every(([k, v]) => (mock.robot.state as any)[k] === v));
+
+it('connects and finds the car driver running', async () => {
+  const { link } = await connect();
+  expect(await link.checkStatus()).toBe('connected');
 });
 
-it('drives and stops the robot', async () => {
-  expect(await sendDrive(robot.url, 'forward')).toMatchObject({ ok: true, data: { driving: 'forward' } });
-  expect(await sendDrive(robot.url, 'stop')).toMatchObject({ ok: true, data: { driving: 'stop' } });
+it('reports "no-driver" when the car driver node is not running', async () => {
+  mock.robot.driverRunning = false;
+  const { link } = await connect();
+  expect(await link.checkStatus()).toBe('no-driver');
 });
 
-it('drives the robot backward', async () => {
-  expect(await sendDrive(robot.url, 'backward')).toMatchObject({ ok: true, data: { driving: 'backward' } });
-  expect(await sendDrive(robot.url, 'stop')).toMatchObject({ ok: true, data: { driving: 'stop' } });
+it('steers left and drives forward: units and signs survive the trip through ROS', async () => {
+  const { link } = await connect();
+  link.sendCommand(-20, 'forward'); // app: 20° left
+  await carReaches({ steeringAngle: -20, driving: 'forward', speed: 0.5 });
 });
 
-it("the app's sequence numbers are accepted in order", async () => {
-  await sendDrive(robot.url, 'forward');
-  await setSteering(robot.url, 10);
-  await sendDrive(robot.url, 'stop');
-  await setSteering(robot.url, 20);
-  expect(robot.log.filter((l) => l.includes('stale'))).toEqual([]);
-  expect((await getStatus(robot.url)).ok && (await getStatus(robot.url))).toMatchObject({
-    data: { steeringAngle: 20, driving: 'stop' },
-  });
+it('steers right and drives backward, then stops', async () => {
+  const { link } = await connect();
+  link.sendCommand(30, 'backward');
+  await carReaches({ steeringAngle: 30, driving: 'backward', speed: -0.5 });
+  link.sendCommand(30, 'stop');
+  await carReaches({ steeringAngle: 30, driving: 'stop', speed: 0 });
+});
+
+it('every message the app sends is valid: rosbridge reports no errors', async () => {
+  const { link, errors } = await connect();
+  for (const [angle, drive] of [[0, 'forward'], [-45, 'forward'], [45, 'backward'], [0, 'stop']] as const) {
+    link.sendCommand(angle, drive);
+  }
+  await link.checkStatus(); // one round trip, so every publish has been handled
+  expect(errors).toEqual([]);
+  expect(mock.log.filter((l) => l.startsWith('error'))).toEqual([]);
 });
 
 it('the app heartbeat (every 200 ms) is fast enough to beat the robot watchdog', async () => {
   // Same ratio as the app: heartbeat interval well under the watchdog window.
+  const { link } = await connect();
   for (let i = 0; i < 5; i++) {
-    await sendDrive(robot.url, 'forward');
+    link.sendCommand(0, 'forward');
     await sleep(WATCHDOG_MS / 2.5);
   }
-  expect((await getStatus(robot.url)).ok).toBe(true);
-  const res = await getStatus(robot.url);
-  expect(res.ok && res.data.driving).toBe('forward');
+  expect(mock.robot.state.driving).toBe('forward');
 });
 
-it('reports a clean error when nothing is listening at the address', async () => {
-  const result = await getStatus('http://127.0.0.1:1');
-  expect(result.ok).toBe(false);
+it('closing the link while driving stops the car straight away', async () => {
+  const { link } = await connect();
+  link.sendCommand(10, 'forward');
+  await carReaches({ driving: 'forward' });
+  link.close();
+  await waitFor(() => mock.robot.state.driving === 'stop', WATCHDOG_MS - 50); // before the watchdog would
 });
 
-it(`gives up on a robot that never answers after ${REQUEST_TIMEOUT_MS} ms`, async () => {
-  const silent = http.createServer(() => {}); // accepts, never replies
-  await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+it('reports "disconnected" when nothing is listening at the address', async () => {
+  const link = new RobotLink('ws://127.0.0.1:1');
+  links.push(link);
+  await sleep(100);
+  expect(link.isOpen).toBe(false);
+  expect(await link.checkStatus()).toBe('disconnected');
+});
+
+it(`reports "disconnected" when the server accepts the connection but never answers (${REQUEST_TIMEOUT_MS} ms)`, async () => {
+  const silent = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((r) => silent.once('listening', r));
   try {
+    const { link } = await connect(`ws://127.0.0.1:${(silent.address() as AddressInfo).port}`);
     const started = Date.now();
-    expect(await getStatus(url)).toEqual({ ok: false, error: 'timed out' });
-    expect(Date.now() - started).toBeLessThan(REQUEST_TIMEOUT_MS + 1000);
+    expect(await link.checkStatus()).toBe('disconnected');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(REQUEST_TIMEOUT_MS - 50);
   } finally {
-    silent.closeAllConnections();
+    links.forEach((l) => l.close());
+    links = [];
+    for (const c of silent.clients) c.terminate();
     await new Promise((r) => silent.close(r));
   }
 });

@@ -1,30 +1,42 @@
-// Shared settings for talking to the robot car.
+// Shared settings for talking to the robot car through rosbridge.
+//
+// The car runs ROS 2 on a Raspberry Pi. rosbridge_server on the Pi turns
+// WebSocket JSON messages from the app into ROS topics. See README.md ("ROS interface").
 //
 // Starting robot address (see robotAddress.ts):
 //   - web: the same computer the page came from, port ROBOT_PORT
 //   - phone (Expo Go): the computer running Expo, port ROBOT_PORT
 //   - to use a fixed address instead (e.g. the real robot), start Expo with
-//     EXPO_PUBLIC_ROBOT_URL=http://<robot-ip>:8000
+//     EXPO_PUBLIC_ROBOT_URL=ws://<pi-ip>:9090
 // It can always be changed in the app's address box.
 
-export const ROBOT_PORT = 8000;
+// rosbridge_server's default WebSocket port.
+export const ROBOT_PORT = 9090;
+
+// The app publishes one message type on one topic. The car's driver node
+// subscribes to it and moves the steering servo and drive motor.
+export const DRIVE_TOPIC = '/drive_cmd';
+export const DRIVE_MSG_TYPE = 'ackermann_msgs/msg/AckermannDrive';
+
+// Rear-wheel speed while ▲ / ▼ is held, in metres per second.
+export const DRIVE_SPEED_MPS = 0.5;
 
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;
 
-// HTTP endpoints the robot must expose. See README.md ("Robot API").
-export const ENDPOINTS = {
-  status: '/status', // GET
-  steering: '/steering', // POST { angle }
-  drive: '/drive', // POST { command: "forward" | "backward" | "stop" }
-} as const;
+// rosapi service (started with rosbridge) that lists who subscribes to a topic.
+// The app uses it to check that the car's driver node is running.
+export const SUBSCRIBERS_SERVICE = '/rosapi/subscribers';
 
-// How long to wait for the robot before giving up on a request.
+// How long to wait for a rosbridge service reply before giving up.
 export const REQUEST_TIMEOUT_MS = 1500;
 
-// While forward or backward is held, that command is re-sent this often.
-// The robot should stop on its own if it hears nothing for ROBOT_WATCHDOG_MS,
-// so the car halts if the phone disconnects mid-drive.
+// After the connection drops, try again this often.
+export const RECONNECT_MS = 2000;
+
+// While forward or backward is held, the drive message is re-sent this often.
+// The car's driver node should stop the motor if it hears nothing for
+// ROBOT_WATCHDOG_MS, so the car halts if the phone disconnects mid-drive.
 export const DRIVE_HEARTBEAT_MS = 200;
 export const ROBOT_WATCHDOG_MS = 500;
 
@@ -37,5 +49,5 @@ export const STEERING_TICK_MS = 50;
 // Minimum gap between steering updates sent to the robot.
 export const STEERING_SEND_INTERVAL_MS = 100;
 
-// How often the app checks whether the robot is reachable.
+// How often the app checks that the robot is reachable and its driver is running.
 export const STATUS_POLL_MS = 2000;

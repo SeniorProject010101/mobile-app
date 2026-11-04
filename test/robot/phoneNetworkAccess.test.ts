@@ -1,16 +1,17 @@
 // Can a phone on the same Wi-Fi reach the mock robot?
 //
-// Starts the real `npm run mock-robot` script, then connects the way Expo Go
-// does: through this computer's network (LAN) address, using the app's own
-// address logic and API client. Skipped if this computer has no network address.
+// Starts the real `npm run mock-robot` script (mock rosbridge), then connects
+// the way Expo Go does: through this computer's network (LAN) address, using
+// the app's own address logic and robot link over a real WebSocket. Skipped if this computer has no network address.
 
 import { ChildProcess, spawn } from 'child_process';
-import http from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
-import { getStatus, sendDrive, setSteering } from '../../src/api/robotApi';
+import { WebSocketServer } from 'ws';
+import { RobotLink } from '../../src/api/robotApi';
 import { defaultRobotUrl } from '../../src/api/robotAddress';
 import { lanAddresses } from '../../robot-mock/server';
+import { sleep, waitFor } from './helpers';
 
 const SCRIPT = path.resolve(__dirname, '../../robot-mock/server.js');
 const lanIp = lanAddresses()[0];
@@ -27,7 +28,7 @@ function startMockRobotScript(): Promise<{ proc: ChildProcess; port: number; out
     proc.stdout!.on('data', (chunk) => {
       out += chunk;
       const match = out.match(/listening on port (\d+)/);
-      if (match && out.includes('Endpoints:')) {
+      if (match && out.includes('Topic:')) {
         clearTimeout(timer);
         resolve({ proc, port: Number(match[1]), output: () => out });
       }
@@ -39,44 +40,61 @@ function startMockRobotScript(): Promise<{ proc: ChildProcess; port: number; out
 
 describeIfOnNetwork(`phone on the same Wi-Fi (this computer is ${lanIp})`, () => {
   let robot: Awaited<ReturnType<typeof startMockRobotScript>>;
+  const links: RobotLink[] = [];
 
   beforeAll(async () => {
     robot = await startMockRobotScript();
   });
 
+  afterEach(() => links.splice(0).forEach((l) => l.close()));
+
   afterAll(() => {
     robot?.proc.kill();
   });
 
+  async function connect(url: string) {
+    const link = new RobotLink(url);
+    links.push(link);
+    await waitFor(() => link.isOpen);
+    return link;
+  }
+
   it('the address the phone app picks reaches the mock robot', async () => {
     // What Expo Go reports when the phone loads the app from this computer.
     const phoneUrl = defaultRobotUrl({ platform: 'ios', hostUri: `${lanIp}:8081`, port: robot.port });
-    expect(phoneUrl).toBe(`http://${lanIp}:${robot.port}`);
+    expect(phoneUrl).toBe(`ws://${lanIp}:${robot.port}`);
 
-    const result = await getStatus(phoneUrl);
-    expect(result).toEqual({ ok: true, data: { ok: true, steeringAngle: 0, driving: 'stop' } });
+    const link = await connect(phoneUrl);
+    expect(await link.checkStatus()).toBe('connected');
   });
 
   it('the phone can steer, drive and stop the robot over the network', async () => {
-    const phoneUrl = `http://${lanIp}:${robot.port}`;
-    expect(await setSteering(phoneUrl, -20)).toMatchObject({ ok: true, data: { steeringAngle: -20 } });
-    expect(await sendDrive(phoneUrl, 'forward')).toMatchObject({ ok: true, data: { driving: 'forward' } });
-    expect(await sendDrive(phoneUrl, 'stop')).toMatchObject({ ok: true, data: { driving: 'stop' } });
+    const link = await connect(`ws://${lanIp}:${robot.port}`);
+    link.sendCommand(-20, 'forward');
+    await waitFor(() => robot.output().includes('drive -> forward'));
+    expect(robot.output()).toContain('steering -> -20°');
+    link.sendCommand(-20, 'stop');
+    await waitFor(() => /drive -> stop\n/.test(robot.output()));
   });
 
   it('prints the address to use on a phone when it starts', () => {
-    expect(robot.output()).toContain(`Phones on the same Wi-Fi: http://${lanIp}:${robot.port}`);
+    expect(robot.output()).toContain(`Phones on the same Wi-Fi: ws://${lanIp}:${robot.port}`);
   });
 
   it('control check: a robot listening only on localhost is NOT reachable this way', async () => {
     // Proves this test would catch a robot that only accepts connections from its own computer.
-    const localOnly = http.createServer((_req, res) => res.end('{}'));
-    await new Promise<void>((r) => localOnly.listen(0, '127.0.0.1', r));
+    const localOnly = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise((r) => localOnly.once('listening', r));
     const { port } = localOnly.address() as AddressInfo;
     try {
-      expect((await getStatus(`http://127.0.0.1:${port}`)).ok).toBe(true);
-      expect((await getStatus(`http://${lanIp}:${port}`)).ok).toBe(false);
+      await connect(`ws://127.0.0.1:${port}`); // reachable from this computer
+      const viaNetwork = new RobotLink(`ws://${lanIp}:${port}`);
+      links.push(viaNetwork);
+      await sleep(300);
+      expect(viaNetwork.isOpen).toBe(false);
     } finally {
+      links.splice(0).forEach((l) => l.close());
+      for (const c of localOnly.clients) c.terminate();
       await new Promise((r) => localOnly.close(r));
     }
   });

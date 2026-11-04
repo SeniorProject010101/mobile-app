@@ -1,10 +1,13 @@
 // The controller logic: held arrows -> steering and drive commands, steering
 // rate limit, heartbeat, safety stops and the connection light.
+// The robot is a fake rosbridge (see helpers/fakeBridge.ts).
 
 import { act, renderHook } from '@testing-library/react-native';
 import { AppState, AppStateStatus } from 'react-native';
 import {
   DRIVE_HEARTBEAT_MS,
+  RECONNECT_MS,
+  REQUEST_TIMEOUT_MS,
   ROBOT_WATCHDOG_MS,
   STATUS_POLL_MS,
   STEERING_SEND_INTERVAL_MS,
@@ -19,16 +22,16 @@ import {
   steerFor,
   useRobotController,
 } from '../../src/hooks/useRobotController';
-import { FakeFetch, installFakeFetch } from '../helpers/fakeFetch';
+import { FakeBridge, installFakeBridge } from '../helpers/fakeBridge';
 
-const ROBOT = 'http://robot.local:8000';
+const ROBOT = 'ws://robot.local:9090';
 
-let fake: FakeFetch;
+let fake: FakeBridge;
 let appStateListener: ((state: AppStateStatus) => void) | undefined;
 
 beforeEach(() => {
   jest.useFakeTimers();
-  fake = installFakeFetch();
+  fake = installFakeBridge();
   appStateListener = undefined;
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
     appStateListener = listener as (state: AppStateStatus) => void;
@@ -60,7 +63,7 @@ async function setup(url = ROBOT) {
   const hook = await renderHook((props: { url: string }) => useRobotController(props.url), {
     initialProps: { url },
   });
-  await advance(0);
+  await advance(10); // connect, advertise, first driver check
   return hook;
 }
 
@@ -71,44 +74,77 @@ describe('safety timing', () => {
 });
 
 describe('connection light', () => {
-  it('shows "checking" until the robot first answers', async () => {
-    fake.respondWith(() => new Promise<Response>(() => {})); // never answers
+  it('shows "checking" until rosbridge first answers', async () => {
+    fake.silent = true;
     const { result } = await setup();
     expect(result.current.connection).toBe('checking');
   });
 
-  it('shows "connected" when /status succeeds', async () => {
+  it('connects to the address, advertises the drive topic and checks for the car driver', async () => {
     const { result } = await setup();
-    expect(fake.statusChecks()[0].url).toBe(`${ROBOT}/status`);
+    expect(fake.socket().url).toBe(ROBOT);
+    expect(fake.sent[0]).toMatchObject({ op: 'advertise', topic: '/drive_cmd' });
+    expect(fake.statusChecks()[0]).toMatchObject({ service: '/rosapi/subscribers', args: { topic: '/drive_cmd' } });
     expect(result.current.connection).toBe('connected');
   });
 
-  it('shows "disconnected" when the robot is unreachable', async () => {
+  it('shows "no-driver" when rosbridge is up but the car driver node is not', async () => {
+    fake.driverRunning = false;
+    const { result } = await setup();
+    expect(result.current.connection).toBe('no-driver');
+  });
+
+  it('shows "disconnected" when rosbridge is unreachable', async () => {
     fake.goOffline();
     const { result } = await setup();
     expect(result.current.connection).toBe('disconnected');
   });
 
-  it(`re-checks every ${STATUS_POLL_MS} ms and notices when the robot comes back`, async () => {
-    fake.goOffline();
+  it('shows "disconnected" straight away when the connection drops', async () => {
+    const { result } = await setup();
+    await run(() => fake.socket().drop());
+    expect(result.current.connection).toBe('disconnected');
+  });
+
+  it(`shows "disconnected" when rosbridge stops answering for ${REQUEST_TIMEOUT_MS} ms`, async () => {
+    const { result } = await setup();
+    fake.silent = true;
+    await advance(STATUS_POLL_MS + REQUEST_TIMEOUT_MS);
+    expect(result.current.connection).toBe('disconnected');
+  });
+
+  it(`re-checks every ${STATUS_POLL_MS} ms and notices when the driver starts`, async () => {
+    fake.driverRunning = false;
     const { result } = await setup();
     expect(fake.statusChecks()).toHaveLength(1);
-
-    fake.respondWith(() => ({ ok: true, status: 200, text: async () => '{}' }) as Response);
+    fake.driverRunning = true;
     await advance(STATUS_POLL_MS);
     expect(fake.statusChecks()).toHaveLength(2);
     expect(result.current.connection).toBe('connected');
   });
 
+  it('reconnects by itself when rosbridge comes back', async () => {
+    const { result } = await setup();
+    await run(() => fake.goOffline());
+    await advance(RECONNECT_MS * 2);
+    expect(result.current.connection).toBe('disconnected');
+    fake.goOnline();
+    await advance(RECONNECT_MS + 10);
+    expect(result.current.connection).toBe('connected');
+    expect(fake.sent.filter((m) => m.op === 'advertise')).toHaveLength(2);
+  });
+
   it('switches to a new robot address when it changes', async () => {
     const { result, rerender } = await setup();
-    await rerender({ url: 'http://10.0.0.7:9000' });
-    await advance(0);
-    expect(fake.statusChecks().at(-1)!.url).toBe('http://10.0.0.7:9000/status');
+    const first = fake.socket();
+    await rerender({ url: 'ws://10.0.0.7:9100' });
+    await advance(10);
+    expect(first.readyState).toBe(3); // old connection closed
+    expect(fake.socket().url).toBe('ws://10.0.0.7:9100');
 
     fake.clear();
     await run(() => result.current.setSteeringAngle(15));
-    expect(fake.requests[0].url).toBe('http://10.0.0.7:9000/steering');
+    expect(fake.sent.map((m) => m.url)).toEqual(['ws://10.0.0.7:9100']);
   });
 });
 
@@ -405,7 +441,10 @@ describe('two fingers: driving and steering together', () => {
     expect(result.current.steeringAngle).toBeLessThan(0);
     expect(fake.steeringAngles().length).toBeGreaterThan(0);
     expect(result.current.driving).toBe(true);
-    expect(fake.driveCommands()).toEqual(Array(5).fill('forward')); // one steady stream, no stops
+    // One steady stream: every message (heartbeats and steering updates) says forward.
+    expect(fake.driveCommands().length).toBeGreaterThanOrEqual(5);
+    expect(fake.driveCommands().every((c) => c === 'forward')).toBe(true);
+    expect(Math.min(...fake.steeringAngles())).toBeLessThan(0); // the steering went out with them
   });
 
   it('steers while reversing', async () => {
@@ -463,7 +502,8 @@ describe('safety stops', () => {
     expect(result.current.turning).toBe(0);
     const angle = result.current.steeringAngle;
     await advance(1000);
-    expect(fake.driveCommands()).toEqual(['forward', 'stop']);
+    expect(fake.driveCommands().at(-1)).toBe('stop');
+    expect(fake.driveCommands().filter((c) => c === 'stop')).toHaveLength(1);
     expect(result.current.steeringAngle).toBe(angle);
   });
 
@@ -480,38 +520,53 @@ describe('safety stops', () => {
     await run(() => result.current.setArrows(hold('up', 'right')));
     await unmount();
     await advance(0);
-    expect(fake.driveCommands()).toEqual(['forward', 'stop']);
+    expect(fake.driveCommands().at(-1)).toBe('stop');
+    expect(fake.socket().readyState).toBe(3); // connection closed
 
-    const countAfterUnmount = fake.requests.length;
+    const countAfterUnmount = fake.sent.length;
     await advance(STATUS_POLL_MS * 3);
-    expect(fake.requests).toHaveLength(countAfterUnmount); // no heartbeats, steering or polls leak
+    expect(fake.sent).toHaveLength(countAfterUnmount); // no heartbeats, steering or checks leak
+    expect(fake.sockets).toHaveLength(1); // and no reconnecting
+  });
+
+  it('changing the robot address while driving stops the car at the old address', async () => {
+    const { result, rerender } = await setup();
+    await run(() => result.current.setArrows(hold('up')));
+    await rerender({ url: 'ws://10.0.0.7:9100' });
+    await advance(10);
+    const oldCommands = fake.sent.filter((m) => m.url === ROBOT && m.op === 'publish');
+    expect(oldCommands.at(-1)!.msg.speed).toBe(0);
   });
 });
 
 describe('error reporting', () => {
-  it('records the last failed command and clears it after a success', async () => {
+  it('shows errors that rosbridge reports, until the connection is re-made', async () => {
     const { result } = await setup();
     expect(result.current.lastError).toBeNull();
 
-    fake.respondWith(() => ({ ok: false, status: 503, text: async () => '' }) as Response);
-    await run(() => result.current.setSteeringAngle(10));
-    await advance(0);
-    expect(result.current.lastError).toBe('HTTP 503');
+    const problem = 'Unable to load the manifest for package ackermann_msgs';
+    await run(() => fake.socket().receive({ op: 'status', level: 'error', msg: problem }));
+    expect(result.current.lastError).toBe(problem);
 
-    fake.respondWith(() => ({ ok: true, status: 200, text: async () => '{}' }) as Response);
-    await advance(STEERING_SEND_INTERVAL_MS);
-    await run(() => result.current.setSteeringAngle(20));
-    await advance(0);
+    await run(() => fake.socket().drop());
+    await advance(RECONNECT_MS + 10);
     expect(result.current.lastError).toBeNull();
   });
 
-  it('keeps working (no crash) when every request fails', async () => {
+  it('says "not connected" when a command cannot be sent', async () => {
+    fake.goOffline();
+    const { result } = await setup();
+    await run(() => result.current.setArrows(hold('up')));
+    expect(result.current.lastError).toBe('not connected');
+  });
+
+  it('keeps working (no crash) while rosbridge is unreachable', async () => {
     fake.goOffline();
     const { result } = await setup();
     await run(() => result.current.setArrows(hold('up', 'left')));
     await advance(1000);
     expect(result.current.driving).toBe(true);
     expect(result.current.steeringAngle).toBe(-45);
-    expect(result.current.lastError).toMatch(/Network request failed/);
+    expect(fake.sent).toEqual([]);
   });
 });

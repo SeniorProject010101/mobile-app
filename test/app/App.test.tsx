@@ -1,20 +1,20 @@
 // The full controller screen, used the way a person would use it.
-// The robot is faked, and every request the app sends is checked.
+// The robot is a fake rosbridge, and every message the app sends is checked.
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import App from '../../App';
-import { DRIVE_HEARTBEAT_MS, STEERING_STEP_DEG, STEERING_TICK_MS } from '../../src/api/config';
+import { DRIVE_HEARTBEAT_MS, RECONNECT_MS, STEERING_STEP_DEG, STEERING_TICK_MS } from '../../src/api/config';
 import { getDefaultRobotUrl } from '../../src/api/defaultRobotUrl';
-import { FakeFetch, installFakeFetch, jsonResponse } from '../helpers/fakeFetch';
+import { FakeBridge, installFakeBridge } from '../helpers/fakeBridge';
 import { fingers } from '../helpers/fingers';
 
 const DEFAULT_ROBOT_URL = getDefaultRobotUrl();
 
-let fake: FakeFetch;
+let fake: FakeBridge;
 
 beforeEach(() => {
   jest.useFakeTimers();
-  fake = installFakeFetch();
+  fake = installFakeBridge();
 });
 
 afterEach(() => jest.useRealTimers());
@@ -26,12 +26,12 @@ const advance = (ms: number) =>
 
 async function renderApp() {
   await render(<App />);
-  await advance(0);
+  await advance(10); // connect and check for the car driver
   return fingers();
 }
 
 const gauge = () => screen.getByRole('progressbar', { name: 'Steering' });
-const urlInput = () => screen.getByPlaceholderText('http://robot-ip:8000');
+const urlInput = () => screen.getByPlaceholderText('ws://robot-ip:9090');
 const frontWheelsAt = (deg: number) =>
   screen.getAllByTestId('front-wheel').forEach((w) => expect(w).toHaveStyle({ transform: [{ rotate: `${deg}deg` }] }));
 
@@ -70,6 +70,12 @@ describe('connection light', () => {
     expect(screen.getByText('Connected')).toBeOnTheScreen();
   });
 
+  it('warns when rosbridge is up but the car driver is not running', async () => {
+    fake.driverRunning = false;
+    await renderApp();
+    expect(screen.getByText('Connected to rosbridge, but the car driver is not running')).toBeOnTheScreen();
+  });
+
   it('says "Not connected" when it does not, and the controls still work', async () => {
     fake.goOffline();
     const finger = await renderApp();
@@ -82,34 +88,50 @@ describe('connection light', () => {
 });
 
 describe('robot address', () => {
+  it('starts with a rosbridge (ws://) address', async () => {
+    await renderApp();
+    expect(DEFAULT_ROBOT_URL).toMatch(/^ws:\/\/.+:9090$/);
+    expect(fake.socket().url).toBe(DEFAULT_ROBOT_URL);
+  });
+
   it('sends commands to a new address after it is entered', async () => {
     const finger = await renderApp();
-    await fireEvent.changeText(urlInput(), 'http://192.168.1.50:8000');
+    await fireEvent.changeText(urlInput(), 'ws://192.168.1.50:9090');
     await fireEvent(urlInput(), 'submitEditing');
-    await advance(0);
-    expect(fake.statusChecks().at(-1)!.url).toBe('http://192.168.1.50:8000/status');
+    await advance(10);
+    expect(fake.socket().url).toBe('ws://192.168.1.50:9090');
+    expect(fake.statusChecks().at(-1)!.url).toBe('ws://192.168.1.50:9090');
 
     await finger.press(1, 'up');
-    expect(fake.requests.at(-1)!.url).toBe('http://192.168.1.50:8000/drive');
+    expect(fake.sent.at(-1)).toMatchObject({ url: 'ws://192.168.1.50:9090', op: 'publish', topic: '/drive_cmd' });
     await finger.lift(1);
+  });
+
+  it('tidies a bare IP address into a rosbridge address', async () => {
+    await renderApp();
+    await fireEvent.changeText(urlInput(), '192.168.1.50');
+    await fireEvent(urlInput(), 'submitEditing');
+    await advance(10);
+    expect(urlInput()).toHaveDisplayValue('ws://192.168.1.50:9090');
+    expect(fake.socket().url).toBe('ws://192.168.1.50:9090');
   });
 
   it('also applies the address when the box loses focus', async () => {
     await renderApp();
-    await fireEvent.changeText(urlInput(), 'http://10.0.0.2:8000');
+    await fireEvent.changeText(urlInput(), 'ws://10.0.0.2:9090');
     await fireEvent(urlInput(), 'blur');
-    await advance(0);
-    expect(fake.statusChecks().at(-1)!.url).toBe('http://10.0.0.2:8000/status');
+    await advance(10);
+    expect(fake.socket().url).toBe('ws://10.0.0.2:9090');
   });
 
   it('falls back to the default address if the box is cleared', async () => {
     await renderApp();
-    await fireEvent.changeText(urlInput(), 'http://10.0.0.2:8000');
+    await fireEvent.changeText(urlInput(), 'ws://10.0.0.2:9090');
     await fireEvent(urlInput(), 'submitEditing');
     await fireEvent.changeText(urlInput(), '   ');
     await fireEvent(urlInput(), 'submitEditing');
-    await advance(0);
-    expect(fake.statusChecks().at(-1)!.url).toBe(`${DEFAULT_ROBOT_URL}/status`);
+    await advance(10);
+    expect(fake.socket().url).toBe(DEFAULT_ROBOT_URL);
   });
 });
 
@@ -243,16 +265,24 @@ describe('scrolling', () => {
 });
 
 describe('errors', () => {
-  it('shows the last failed request and hides it again once a request succeeds', async () => {
-    const finger = await renderApp();
-    fake.respondWith(() => jsonResponse({ ok: false }, 500));
-    await finger.press(1, 'up');
-    await advance(0);
-    expect(screen.getByText('Last request failed: HTTP 500')).toBeOnTheScreen();
+  it('shows errors that rosbridge reports', async () => {
+    await renderApp();
+    await act(async () =>
+      fake.socket().receive({ op: 'status', level: 'error', msg: 'Unable to load the manifest for package ackermann_msgs' }),
+    );
+    expect(screen.getByText('Robot error: Unable to load the manifest for package ackermann_msgs')).toBeOnTheScreen();
+  });
 
-    fake.respondWith(() => jsonResponse({ ok: true }));
-    await advance(DRIVE_HEARTBEAT_MS);
-    expect(screen.queryByText(/Last request failed/)).not.toBeOnTheScreen();
+  it('shows "not connected" when a button is pressed with no connection, and clears it on reconnect', async () => {
+    fake.goOffline();
+    const finger = await renderApp();
+    await finger.press(1, 'up');
     await finger.lift(1);
+    expect(screen.getByText('Robot error: not connected')).toBeOnTheScreen();
+
+    fake.goOnline();
+    await advance(RECONNECT_MS + 10);
+    expect(screen.getByText('Connected')).toBeOnTheScreen();
+    expect(screen.queryByText(/Robot error/)).not.toBeOnTheScreen();
   });
 });
