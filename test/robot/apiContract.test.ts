@@ -26,6 +26,11 @@ it('drives and stops the robot', async () => {
   expect(await sendDrive(robot.url, 'stop')).toMatchObject({ ok: true, data: { driving: 'stop' } });
 });
 
+it('drives the robot backward', async () => {
+  expect(await sendDrive(robot.url, 'backward')).toMatchObject({ ok: true, data: { driving: 'backward' } });
+  expect(await sendDrive(robot.url, 'stop')).toMatchObject({ ok: true, data: { driving: 'stop' } });
+});
+
 it("the app's sequence numbers are accepted in order", async () => {
   await sendDrive(robot.url, 'forward');
   await setSteering(robot.url, 10);

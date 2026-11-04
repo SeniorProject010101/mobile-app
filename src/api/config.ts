@@ -16,19 +16,25 @@ export const MAX_STEERING_ANGLE = 45;
 export const ENDPOINTS = {
   status: '/status', // GET
   steering: '/steering', // POST { angle }
-  drive: '/drive', // POST { command: "forward" | "stop" }
+  drive: '/drive', // POST { command: "forward" | "backward" | "stop" }
 } as const;
 
 // How long to wait for the robot before giving up on a request.
 export const REQUEST_TIMEOUT_MS = 1500;
 
-// While the forward button is held, "forward" is re-sent this often.
+// While forward or backward is held, that command is re-sent this often.
 // The robot should stop on its own if it hears nothing for ROBOT_WATCHDOG_MS,
 // so the car halts if the phone disconnects mid-drive.
 export const DRIVE_HEARTBEAT_MS = 200;
 export const ROBOT_WATCHDOG_MS = 500;
 
-// Minimum gap between steering updates while the slider is being dragged.
+// While a left/right arrow is held, the wheels turn STEERING_STEP_DEG every
+// STEERING_TICK_MS (3° per 50 ms = 60°/s, so straight to full lock in 0.75 s).
+// A quick tap turns them one step.
+export const STEERING_STEP_DEG = 3;
+export const STEERING_TICK_MS = 50;
+
+// Minimum gap between steering updates sent to the robot.
 export const STEERING_SEND_INTERVAL_MS = 100;
 
 // How often the app checks whether the robot is reachable.

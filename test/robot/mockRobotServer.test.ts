@@ -56,6 +56,19 @@ describe('POST /drive', () => {
     expect((await status()).driving).toBe('stop');
   });
 
+  it('"backward" runs the rear wheels in reverse', async () => {
+    await post('/drive', { command: 'backward' });
+    expect((await status()).driving).toBe('backward');
+    await post('/drive', { command: 'stop' });
+    expect((await status()).driving).toBe('stop');
+  });
+
+  it('can switch straight from forward to backward', async () => {
+    await post('/drive', { command: 'forward' });
+    await post('/drive', { command: 'backward' });
+    expect((await status()).driving).toBe('backward');
+  });
+
   it.each([[{ command: 'reverse' }], [{}], ['nope'], ['null']])('rejects a bad command %p with 400', async (body) => {
     const res = await post('/drive', body);
     expect(res.status).toBe(400);
@@ -64,19 +77,19 @@ describe('POST /drive', () => {
 });
 
 describe('watchdog', () => {
-  it('stops by itself if "forward" is not repeated in time', async () => {
-    await post('/drive', { command: 'forward' });
+  it.each(['forward', 'backward'])('stops by itself if "%s" is not repeated in time', async (command) => {
+    await post('/drive', { command });
     await sleep(WATCHDOG_MS + 100);
     expect((await status()).driving).toBe('stop');
     expect(robot.log).toContain('drive -> stop (watchdog: no heartbeat)');
   });
 
-  it('keeps driving while "forward" heartbeats keep arriving', async () => {
+  it.each(['forward', 'backward'])('keeps driving while "%s" heartbeats keep arriving', async (command) => {
     for (let i = 0; i < 6; i++) {
-      await post('/drive', { command: 'forward' });
+      await post('/drive', { command });
       await sleep(WATCHDOG_MS / 3);
     }
-    expect((await status()).driving).toBe('forward');
+    expect((await status()).driving).toBe(command);
   });
 
   it('a "stop" cancels the watchdog cleanly', async () => {

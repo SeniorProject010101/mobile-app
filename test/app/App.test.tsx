@@ -3,11 +3,12 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import App from '../../App';
-import { DRIVE_HEARTBEAT_MS, STEERING_SEND_INTERVAL_MS } from '../../src/api/config';
+import { DRIVE_HEARTBEAT_MS, STEERING_STEP_DEG, STEERING_TICK_MS } from '../../src/api/config';
 import { getDefaultRobotUrl } from '../../src/api/defaultRobotUrl';
+import { FakeFetch, installFakeFetch, jsonResponse } from '../helpers/fakeFetch';
+import { fingers } from '../helpers/fingers';
 
 const DEFAULT_ROBOT_URL = getDefaultRobotUrl();
-import { FakeFetch, installFakeFetch, jsonResponse } from '../helpers/fakeFetch';
 
 let fake: FakeFetch;
 
@@ -26,31 +27,37 @@ const advance = (ms: number) =>
 async function renderApp() {
   await render(<App />);
   await advance(0);
+  return fingers();
 }
 
-const arrow = () => screen.getByRole('button', { name: 'Drive forward (hold)' });
-const toggle = () => screen.getByRole('switch', { name: 'Drive forward toggle' });
-const slider = () => screen.getByRole('adjustable', { name: 'Steering' });
+const gauge = () => screen.getByRole('progressbar', { name: 'Steering' });
 const urlInput = () => screen.getByPlaceholderText('http://robot-ip:8000');
-const steerStep = (actionName: 'increment' | 'decrement') =>
-  fireEvent(slider(), 'accessibilityAction', { nativeEvent: { actionName } });
+const frontWheelsAt = (deg: number) =>
+  screen.getAllByTestId('front-wheel').forEach((w) => expect(w).toHaveStyle({ transform: [{ rotate: `${deg}deg` }] }));
 
 describe('layout', () => {
   it('shows every control', async () => {
     await renderApp();
     expect(screen.getByText('Robot Car Controller')).toBeOnTheScreen();
     expect(urlInput()).toHaveDisplayValue(DEFAULT_ROBOT_URL);
-    expect(slider()).toBeOnTheScreen();
-    expect(screen.getByText('Center')).toBeOnTheScreen();
-    expect(arrow()).toBeOnTheScreen();
-    expect(toggle()).not.toBeChecked();
+    expect(gauge()).toBeOnTheScreen();
+    expect(screen.getByTestId('dpad')).toBeOnTheScreen();
+    for (const name of ['Forward', 'Backward', 'Steer left', 'Steer right', 'Center steering']) {
+      expect(screen.getByRole('button', { name })).toBeOnTheScreen();
+    }
     expect(screen.getAllByTestId('front-wheel')).toHaveLength(2);
   });
 
-  it('starts straight and stopped, and sends no drive commands on its own', async () => {
+  it('no longer has the old drive toggle or a draggable slider', async () => {
     await renderApp();
-    expect(screen.getByText('Straight', { exact: false })).toBeOnTheScreen();
-    expect(screen.getByText('HOLD TO DRIVE')).toBeOnTheScreen();
+    expect(screen.queryByRole('switch')).not.toBeOnTheScreen();
+    expect(screen.queryByRole('adjustable')).not.toBeOnTheScreen();
+  });
+
+  it('starts straight and stopped, and sends no commands on its own', async () => {
+    await renderApp();
+    expect(screen.getByText(/^Straight\s*$/)).toBeOnTheScreen();
+    expect(screen.getByText('STOPPED')).toBeOnTheScreen();
     await advance(5000);
     expect(fake.driveCommands()).toEqual([]);
     expect(fake.steeringAngles()).toEqual([]);
@@ -65,25 +72,26 @@ describe('connection light', () => {
 
   it('says "Not connected" when it does not, and the controls still work', async () => {
     fake.goOffline();
-    await renderApp();
+    const finger = await renderApp();
     expect(screen.getByText('Not connected')).toBeOnTheScreen();
 
-    await fireEvent.press(toggle());
-    expect(screen.getByText('■ STOP')).toBeOnTheScreen();
+    await finger.press(1, 'up');
+    expect(screen.getByText('DRIVING FORWARD')).toBeOnTheScreen();
+    await finger.lift(1);
   });
 });
 
 describe('robot address', () => {
   it('sends commands to a new address after it is entered', async () => {
-    await renderApp();
+    const finger = await renderApp();
     await fireEvent.changeText(urlInput(), 'http://192.168.1.50:8000');
     await fireEvent(urlInput(), 'submitEditing');
     await advance(0);
     expect(fake.statusChecks().at(-1)!.url).toBe('http://192.168.1.50:8000/status');
 
-    await fireEvent(arrow(), 'pressIn');
+    await finger.press(1, 'up');
     expect(fake.requests.at(-1)!.url).toBe('http://192.168.1.50:8000/drive');
-    await fireEvent(arrow(), 'pressOut');
+    await finger.lift(1);
   });
 
   it('also applies the address when the box loses focus', async () => {
@@ -106,114 +114,145 @@ describe('robot address', () => {
 });
 
 describe('steering', () => {
-  it('turning the slider updates the readout, the wheel diagram and the robot', async () => {
-    await renderApp();
-    await steerStep('decrement');
-    expect(screen.getByText('Left 5°', { exact: false })).toBeOnTheScreen();
-    screen.getAllByTestId('front-wheel').forEach((w) => expect(w).toHaveStyle({ transform: [{ rotate: '-5deg' }] }));
-    expect(fake.steeringAngles()).toEqual([-5]);
+  it('holding ◀ turns the wheels left at a steady rate; the slider, diagram and robot follow', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'left');
+    await advance(STEERING_TICK_MS * 4);
+    const expected = -STEERING_STEP_DEG * 5;
+    await finger.lift(1);
+    await advance(1000);
+
+    expect(screen.getByText(`Left ${-expected}°`, { exact: false })).toBeOnTheScreen();
+    expect(gauge()).toHaveAccessibilityValue({ now: expected });
+    frontWheelsAt(expected);
+    expect(fake.steeringAngles().at(-1)).toBe(expected);
   });
 
-  it('Center returns the wheels to straight', async () => {
-    await renderApp();
-    await steerStep('increment');
-    await advance(STEERING_SEND_INTERVAL_MS);
-    await fireEvent.press(screen.getByText('Center'));
-    expect(screen.getByText('Straight', { exact: false })).toBeOnTheScreen();
-    expect(fake.steeringAngles()).toEqual([5, 0]);
-  });
-
-  it('cannot go past 45°', async () => {
-    await renderApp();
-    for (let i = 0; i < 12; i++) {
-      await steerStep('increment');
-      await advance(STEERING_SEND_INTERVAL_MS);
-    }
+  it('holding ▶ turns right and stops at 45°', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'right');
+    await advance(5000);
+    await finger.lift(1);
     expect(screen.getByText('Right 45°', { exact: false })).toBeOnTheScreen();
     expect(Math.max(...fake.steeringAngles())).toBe(45);
   });
+
+  it('holding Center eases the wheels back to straight, step by step', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'right');
+    await advance(STEERING_TICK_MS * 9); // 30° right
+    await finger.lift(1);
+    await advance(1000);
+    expect(screen.getByText('Right 30°', { exact: false })).toBeOnTheScreen();
+
+    await finger.press(1, 'center');
+    await advance(STEERING_TICK_MS);
+    expect(screen.getByText('Right 24°', { exact: false })).toBeOnTheScreen(); // not straight yet
+    await advance(1000);
+    await finger.lift(1);
+    expect(screen.getByText(/^Straight\s*$/)).toBeOnTheScreen();
+    expect(fake.steeringAngles().at(-1)).toBe(0);
+  });
 });
 
-describe('hold to drive', () => {
-  it('drives while the arrow is held and stops on release', async () => {
-    await renderApp();
-    await fireEvent(arrow(), 'pressIn');
-    expect(screen.getByText('DRIVING')).toBeOnTheScreen();
+describe('driving', () => {
+  it('holding ▲ drives forward and releasing stops', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    expect(screen.getByText('DRIVING FORWARD')).toBeOnTheScreen();
     await advance(DRIVE_HEARTBEAT_MS * 3);
-    expect(fake.driveCommands()).toEqual(['forward', 'forward', 'forward', 'forward']);
+    expect(fake.driveCommands()).toEqual(Array(4).fill('forward'));
 
-    await fireEvent(arrow(), 'pressOut');
+    await finger.lift(1);
     await advance(1000);
-    expect(screen.getByText('HOLD TO DRIVE')).toBeOnTheScreen();
+    expect(screen.getByText('STOPPED')).toBeOnTheScreen();
     expect(fake.driveCommands().at(-1)).toBe('stop');
     expect(fake.driveCommands().filter((c) => c === 'stop')).toHaveLength(1);
   });
-});
 
-describe('drive toggle', () => {
-  it('drives hands-free while steering, then stops on the second tap', async () => {
-    await renderApp();
-    await fireEvent.press(toggle());
-    expect(toggle()).toBeChecked();
-    expect(screen.getByText('DRIVING')).toBeOnTheScreen();
+  it('holding ▼ drives backward and lights the rear wheels orange', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'down');
+    expect(screen.getByText('REVERSING')).toBeOnTheScreen();
+    screen.getAllByTestId('rear-wheel').forEach((w) => expect(w).toHaveStyle({ backgroundColor: '#ea580c' }));
+    await advance(DRIVE_HEARTBEAT_MS * 2);
+    expect(fake.driveCommands()).toEqual(Array(3).fill('backward'));
 
-    // Steer both ways while moving.
-    await steerStep('decrement');
-    await advance(STEERING_SEND_INTERVAL_MS);
-    await steerStep('decrement');
-    await advance(STEERING_SEND_INTERVAL_MS);
-    await steerStep('increment');
-    await advance(DRIVE_HEARTBEAT_MS * 5);
-
-    expect(fake.steeringAngles()).toEqual([-5, -10, -5]);
-    expect(fake.driveCommands()).not.toContain('stop');
-    expect(fake.driveCommands().length).toBeGreaterThanOrEqual(5);
-
-    await fireEvent.press(screen.getByText('■ STOP'));
-    expect(toggle()).not.toBeChecked();
+    await finger.lift(1);
     expect(fake.driveCommands().at(-1)).toBe('stop');
   });
 
-  it('releasing the arrow while the toggle is on keeps the car moving', async () => {
-    await renderApp();
-    await fireEvent.press(toggle());
-    await fireEvent(arrow(), 'pressIn');
-    await fireEvent(arrow(), 'pressOut');
-    await advance(DRIVE_HEARTBEAT_MS * 2);
-    expect(screen.getByText('DRIVING')).toBeOnTheScreen();
+  it('lights the rear wheels green while driving forward', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    screen.getAllByTestId('rear-wheel').forEach((w) => expect(w).toHaveStyle({ backgroundColor: '#16a34a' }));
+    await finger.lift(1);
+  });
+});
+
+describe('two fingers: steer while driving', () => {
+  it('holds ▲ with one finger and steers both ways with the other, without the car stopping', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    await advance(DRIVE_HEARTBEAT_MS);
+
+    await finger.press(2, 'left');
+    await advance(STEERING_TICK_MS * 4);
+    await finger.lift(2);
+    await advance(DRIVE_HEARTBEAT_MS);
+    expect(screen.getByText('Left', { exact: false })).toBeOnTheScreen();
+    const leftMost = Math.min(...fake.steeringAngles());
+    expect(leftMost).toBeLessThan(0);
+
+    await finger.press(2, 'right');
+    await advance(STEERING_TICK_MS * 10);
+    await finger.lift(2);
+    await advance(DRIVE_HEARTBEAT_MS);
+    expect(screen.getByText('Right', { exact: false })).toBeOnTheScreen();
+    expect(fake.steeringAngles().at(-1)).toBeGreaterThan(0);
+
+    expect(screen.getByText('DRIVING FORWARD')).toBeOnTheScreen();
     expect(fake.driveCommands()).not.toContain('stop');
+
+    await finger.lift(1);
+    expect(fake.driveCommands().at(-1)).toBe('stop');
   });
 
-  it('turns the rear wheels green on the diagram while driving', async () => {
-    await renderApp();
-    await fireEvent.press(toggle());
-    screen.getAllByTestId('rear-wheel').forEach((w) => expect(w).toHaveStyle({ backgroundColor: '#16a34a' }));
+  it('reverses and steers at the same time', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'right');
+    await finger.press(2, 'down');
+    await advance(STEERING_TICK_MS * 4);
+    expect(screen.getByText('REVERSING')).toBeOnTheScreen();
+    expect(screen.getByText('Right', { exact: false })).toBeOnTheScreen();
+    await finger.lift(1);
+    await finger.lift(2);
+    expect(fake.driveCommands().at(-1)).toBe('stop');
   });
 });
 
 describe('scrolling', () => {
-  it('locks page scrolling while driving so steering drags are not lost', async () => {
-    await renderApp();
+  it('locks page scrolling while any arrow is held, so the page cannot steal the touch', async () => {
+    const finger = await renderApp();
     expect(screen.root).toHaveProp('scrollEnabled', true);
-    await fireEvent.press(toggle());
+    await finger.press(1, 'left');
     expect(screen.root).toHaveProp('scrollEnabled', false);
-    await fireEvent.press(toggle());
+    await finger.lift(1);
     expect(screen.root).toHaveProp('scrollEnabled', true);
   });
 });
 
 describe('errors', () => {
   it('shows the last failed request and hides it again once a request succeeds', async () => {
-    await renderApp();
+    const finger = await renderApp();
     fake.respondWith(() => jsonResponse({ ok: false }, 500));
-    await steerStep('increment');
+    await finger.press(1, 'up');
     await advance(0);
     expect(screen.getByText('Last request failed: HTTP 500')).toBeOnTheScreen();
 
     fake.respondWith(() => jsonResponse({ ok: true }));
-    await advance(STEERING_SEND_INTERVAL_MS);
-    await steerStep('increment');
-    await advance(0);
+    await advance(DRIVE_HEARTBEAT_MS);
     expect(screen.queryByText(/Last request failed/)).not.toBeOnTheScreen();
+    await finger.lift(1);
   });
 });

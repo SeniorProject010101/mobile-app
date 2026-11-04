@@ -10,7 +10,8 @@
 const http = require('http');
 
 const MAX_STEERING_ANGLE = 45;
-const DEFAULT_WATCHDOG_MS = 500; // stop if no "forward" arrives within this window
+const DEFAULT_WATCHDOG_MS = 500; // stop if no "forward"/"backward" arrives within this window
+const DRIVE_COMMANDS = ['forward', 'backward', 'stop'];
 
 function defaultLog(msg) {
   console.log(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
@@ -95,13 +96,13 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
       const body = await readJson(req);
       if (!isObject(body)) return send(res, 400, { ok: false, error: 'body must be a JSON object' });
       const command = body.command;
-      if (command !== 'forward' && command !== 'stop') {
-        return send(res, 400, { ok: false, error: 'command must be "forward" or "stop"' });
+      if (!DRIVE_COMMANDS.includes(command)) {
+        return send(res, 400, { ok: false, error: 'command must be "forward", "backward" or "stop"' });
       }
       if (isStale('drive', body)) return send(res, 200, status());
       clearTimeout(watchdog);
       setDriving(command);
-      if (command === 'forward') {
+      if (command !== 'stop') {
         watchdog = setTimeout(() => setDriving('stop', 'watchdog: no heartbeat'), watchdogMs);
       }
       return send(res, 200, status());

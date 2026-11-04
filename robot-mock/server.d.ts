@@ -2,7 +2,7 @@
 import type { Server } from 'http';
 
 export interface RobotServerOptions {
-  /** Stop driving if no "forward" arrives within this many ms (default 500). */
+  /** Stop driving if no "forward"/"backward" arrives within this many ms (default 500). */
   watchdogMs?: number;
   /** Where log lines go (default: console). */
   log?: (msg: string) => void;

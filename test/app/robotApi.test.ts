@@ -74,7 +74,7 @@ describe('setSteering', () => {
 });
 
 describe('sendDrive', () => {
-  it.each(['forward', 'stop'] as const)('POSTs {"command": "%s"} to /drive', async (command) => {
+  it.each(['forward', 'backward', 'stop'] as const)('POSTs {"command": "%s"} to /drive', async (command) => {
     const fake = installFakeFetch();
     await sendDrive(ROBOT, command);
     expect(fake.requests[0]).toMatchObject({ url: `${ROBOT}/drive`, method: 'POST', body: { command } });

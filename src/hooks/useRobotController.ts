@@ -1,17 +1,58 @@
-// Connects the controller UI to the robot API: rate-limits steering updates,
-// keeps "forward" alive while the button is held, and checks the connection.
+// Connects the controller UI to the robot API: turns held arrows into steering
+// and drive commands, rate-limits steering updates, keeps the drive command
+// alive while an arrow is held, and checks the connection.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { clampAngle, getStatus, sendDrive, setSteering } from '../api/robotApi';
-import { DRIVE_HEARTBEAT_MS, STATUS_POLL_MS, STEERING_SEND_INTERVAL_MS } from '../api/config';
+import { clampAngle, DriveCommand, getStatus, sendDrive, setSteering } from '../api/robotApi';
+import {
+  DRIVE_HEARTBEAT_MS,
+  STATUS_POLL_MS,
+  STEERING_SEND_INTERVAL_MS,
+  STEERING_STEP_DEG,
+  STEERING_TICK_MS,
+} from '../api/config';
 
 export type ConnectionState = 'checking' | 'connected' | 'disconnected';
+
+export type Arrow = 'up' | 'down' | 'left' | 'right' | 'center';
+/** Which D-pad buttons are being held right now. Several can be held at once. */
+export type ArrowState = Record<Arrow, boolean>;
+export const NO_ARROWS: ArrowState = { up: false, down: false, left: false, right: false, center: false };
+
+/** Up drives forward, down drives backward. Both (or neither) = stop. */
+export function driveFor(arrows: ArrowState): DriveCommand {
+  if (arrows.up === arrows.down) return 'stop';
+  return arrows.up ? 'forward' : 'backward';
+}
+
+export type SteerMode = 'left' | 'right' | 'center' | null;
+
+/**
+ * Which steering button is in charge: left, right, or center (turn back toward
+ * straight). Holding more than one cancels out, like holding left and right.
+ */
+export function steerFor(arrows: ArrowState): SteerMode {
+  const held = (['left', 'right', 'center'] as const).filter((a) => arrows[a]);
+  return held.length === 1 ? held[0] : null;
+}
+
+/**
+ * The wheel angle after one steering step. Center moves toward 0° at the same
+ * rate as left/right and stops exactly at 0°, so the wheels never jump.
+ */
+export function nextAngle(angle: number, mode: SteerMode, step = STEERING_STEP_DEG): number {
+  if (mode === 'left') return angle - step;
+  if (mode === 'right') return angle + step;
+  if (mode === 'center') return angle > 0 ? Math.max(0, angle - step) : Math.min(0, angle + step);
+  return angle;
+}
 
 export function useRobotController(robotUrl: string) {
   const [steeringAngle, setSteeringAngleState] = useState(0);
   const [connection, setConnection] = useState<ConnectionState>('checking');
   const [lastError, setLastError] = useState<string | null>(null);
+  const [arrows, setArrows] = useState<ArrowState>(NO_ARROWS);
 
   const urlRef = useRef(robotUrl);
   urlRef.current = robotUrl;
@@ -49,34 +90,37 @@ export function useRobotController(robotUrl: string) {
     [flushSteering],
   );
 
-  // ---- Drive ----
-  // The car drives while the arrow is held OR the drive toggle is on.
-  // The toggle frees the user's finger so they can steer while moving.
-  const [held, setHeld] = useState(false);
-  const [toggledOn, setToggledOn] = useState(false);
-  const driving = held || toggledOn;
-
-  const startHold = useCallback(() => setHeld(true), []);
-  const endHold = useCallback(() => setHeld(false), []);
-  const toggleDrive = useCallback(() => setToggledOn((on) => !on), []);
-  const stopAll = useCallback(() => {
-    setHeld(false);
-    setToggledOn(false);
-  }, []);
-
-  // While driving, send "forward" now and then as a heartbeat.
-  // When driving ends (or the screen unmounts), send "stop".
+  // While left, right or center is held, turn the wheels at a fixed rate.
+  // The first step happens right away, so a quick tap nudges the wheels.
+  const steer = steerFor(arrows);
   useEffect(() => {
-    if (!driving) return;
-    sendDrive(urlRef.current, 'forward').then(report);
+    if (steer === null) return;
+    const step = () => setSteeringAngle(nextAngle(latestAngle.current, steer));
+    step();
+    const id = setInterval(step, STEERING_TICK_MS);
+    return () => clearInterval(id);
+  }, [steer, setSteeringAngle]);
+  // Which way the wheels are moving right now: -1 left, 1 right, 0 still.
+  const target = clampAngle(nextAngle(steeringAngle, steer));
+  const turning = target < steeringAngle ? -1 : target > steeringAngle ? 1 : 0;
+
+  // ---- Drive ----
+  const drive = driveFor(arrows);
+  const stopAll = useCallback(() => setArrows(NO_ARROWS), []);
+
+  // While driving, re-send the command now and then as a heartbeat.
+  // When driving ends, changes direction, or the screen unmounts, send "stop".
+  useEffect(() => {
+    if (drive === 'stop') return;
+    sendDrive(urlRef.current, drive).then(report);
     const id = setInterval(() => {
-      sendDrive(urlRef.current, 'forward').then(report);
+      sendDrive(urlRef.current, drive).then(report);
     }, DRIVE_HEARTBEAT_MS);
     return () => {
       clearInterval(id);
       sendDrive(urlRef.current, 'stop').then(report);
     };
-  }, [driving, report]);
+  }, [drive, report]);
 
   // Stop the car if the app is backgrounded.
   useEffect(() => {
@@ -108,12 +152,14 @@ export function useRobotController(robotUrl: string) {
   return {
     steeringAngle,
     setSteeringAngle,
-    driving,
-    held,
-    toggledOn,
-    startHold,
-    endHold,
-    toggleDrive,
+    arrows,
+    setArrows,
+    drive,
+    driving: drive !== 'stop',
+    steer,
+    turning,
+    /** True while any button is held. */
+    active: Object.values(arrows).some(Boolean),
     stopAll,
     connection,
     lastError,

@@ -4,16 +4,22 @@ import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-n
 import { MAX_STEERING_ANGLE } from './src/api/config';
 import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
 import { isLoopbackUrl } from './src/api/robotAddress';
-import { DriveButton } from './src/components/DriveButton';
-import { DriveToggle } from './src/components/DriveToggle';
+import { DPad } from './src/components/DPad';
 import { SteeringSlider } from './src/components/SteeringSlider';
 import { WheelIndicator } from './src/components/WheelIndicator';
 import { ConnectionState, useRobotController } from './src/hooks/useRobotController';
+import type { DriveCommand } from './src/api/robotApi';
 
 const CONNECTION_LABEL: Record<ConnectionState, { text: string; color: string }> = {
   checking: { text: 'Checking…', color: '#f59e0b' },
   connected: { text: 'Connected', color: '#16a34a' },
   disconnected: { text: 'Not connected', color: '#dc2626' },
+};
+
+const DRIVE_LABEL: Record<DriveCommand, string> = {
+  forward: 'DRIVING FORWARD',
+  backward: 'REVERSING',
+  stop: 'STOPPED',
 };
 
 export default function App() {
@@ -32,7 +38,8 @@ export default function App() {
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.container} scrollEnabled={!robot.driving}>
+    // Scrolling is locked while an arrow is held, so the page can't steal the touch.
+    <ScrollView contentContainerStyle={styles.container} scrollEnabled={!robot.active}>
       <Text style={styles.title}>Robot Car Controller</Text>
 
       <View style={styles.connectionRow}>
@@ -59,28 +66,21 @@ export default function App() {
       {robot.lastError && <Text style={styles.error}>Last request failed: {robot.lastError}</Text>}
 
       <View style={styles.indicator}>
-        <WheelIndicator angle={robot.steeringAngle} driving={robot.driving} />
+        <WheelIndicator angle={robot.steeringAngle} drive={robot.drive} />
       </View>
 
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Steering</Text>
-        <SteeringSlider
-          value={robot.steeringAngle}
-          max={MAX_STEERING_ANGLE}
-          onChange={robot.setSteeringAngle}
-        />
+        <SteeringSlider value={robot.steeringAngle} max={MAX_STEERING_ANGLE} />
       </View>
 
-      <View style={styles.driveSection}>
-        <DriveButton
-          pressed={robot.held}
-          driving={robot.driving}
-          onPressIn={robot.startHold}
-          onPressOut={robot.endHold}
-        />
-      </View>
+      <Text style={[styles.driveStatus, robot.driving && styles.driveStatusActive]}>
+        {DRIVE_LABEL[robot.drive]}
+      </Text>
 
-      <DriveToggle on={robot.toggledOn} onToggle={robot.toggleDrive} />
+      <DPad onChange={robot.setArrows} />
+      <Text style={styles.hint}>
+        Hold ▲ or ▼ to drive. Use a second finger on ◀ ▶ to steer, or hold Center to straighten.
+      </Text>
 
       <StatusBar style="auto" />
     </ScrollView>
@@ -92,7 +92,7 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     alignItems: 'center',
     padding: 24,
-    paddingTop: 64,
+    paddingTop: 56,
     backgroundColor: '#f9fafb',
   },
   title: { fontSize: 26, fontWeight: 'bold', color: '#111827' },
@@ -113,8 +113,9 @@ const styles = StyleSheet.create({
   },
   error: { marginTop: 6, color: '#dc2626', fontSize: 12 },
   warning: { marginTop: 6, maxWidth: 420, color: '#b45309', fontSize: 12, textAlign: 'center' },
-  indicator: { marginVertical: 24 },
+  indicator: { marginTop: 16, marginBottom: 8 },
   section: { width: '100%', maxWidth: 420 },
-  sectionTitle: { fontSize: 14, fontWeight: '700', color: '#6b7280', marginBottom: 4, textTransform: 'uppercase' },
-  driveSection: { marginTop: 32, marginBottom: 20 },
+  driveStatus: { marginTop: 12, marginBottom: 8, fontWeight: '800', letterSpacing: 1, color: '#9ca3af' },
+  driveStatusActive: { color: '#111827' },
+  hint: { marginTop: 8, color: '#6b7280', fontSize: 12, textAlign: 'center' },
 });

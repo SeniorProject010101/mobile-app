@@ -4,7 +4,7 @@
 
 import { ENDPOINTS, MAX_STEERING_ANGLE, REQUEST_TIMEOUT_MS } from './config';
 
-export type DriveCommand = 'forward' | 'stop';
+export type DriveCommand = 'forward' | 'backward' | 'stop';
 
 export interface RobotStatus {
   ok: boolean;
@@ -64,7 +64,7 @@ export function setSteering(baseUrl: string, angle: number) {
   return request<RobotStatus>(baseUrl, ENDPOINTS.steering, 'POST', { angle: clampAngle(angle), seq: nextSeq++ });
 }
 
-/** POST /drive — "forward" runs the rear wheels, "stop" halts them. */
+/** POST /drive — "forward"/"backward" run the rear wheels, "stop" halts them. */
 export function sendDrive(baseUrl: string, command: DriveCommand) {
   return request<RobotStatus>(baseUrl, ENDPOINTS.drive, 'POST', { command, seq: nextSeq++ });
 }

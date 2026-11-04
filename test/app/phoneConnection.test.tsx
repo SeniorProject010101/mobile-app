@@ -6,6 +6,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import App from '../../App';
 import { installFakeFetch } from '../helpers/fakeFetch';
+import { fingers } from '../helpers/fingers';
 
 // Expo's real Constants object is read-only, so swap in an editable one.
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: null, expoGoConfig: null } }));
@@ -40,11 +41,11 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
 
   it('sends drive and steering commands to the computer too', async () => {
     const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
-    await fireEvent.press(screen.getByRole('switch', { name: 'Drive forward toggle' }));
-    await fireEvent(screen.getByRole('adjustable', { name: 'Steering' }), 'accessibilityAction', {
-      nativeEvent: { actionName: 'increment' },
-    });
-    await fireEvent.press(screen.getByRole('switch', { name: 'Drive forward toggle' }));
+    const finger = fingers();
+    await finger.press(1, 'up');
+    await finger.press(2, 'right');
+    await finger.lift(2);
+    await finger.lift(1);
 
     const commands = fake.requests.filter((r) => r.method === 'POST');
     expect(commands.length).toBeGreaterThanOrEqual(3);
