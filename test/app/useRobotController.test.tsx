@@ -5,6 +5,7 @@
 import { act, renderHook } from '@testing-library/react-native';
 import { AppState, AppStateStatus } from 'react-native';
 import {
+  CONNECT_TIMEOUT_MS,
   DRIVE_HEARTBEAT_MS,
   RECONNECT_MS,
   REQUEST_TIMEOUT_MS,
@@ -83,8 +84,8 @@ describe('connection light', () => {
   it('connects to the address, advertises the drive topic and checks for the car driver', async () => {
     const { result } = await setup();
     expect(fake.socket().url).toBe(ROBOT);
-    expect(fake.sent[0]).toMatchObject({ op: 'advertise', topic: '/drive_cmd' });
-    expect(fake.statusChecks()[0]).toMatchObject({ service: '/rosapi/subscribers', args: { topic: '/drive_cmd' } });
+    expect(fake.sent[0]).toMatchObject({ op: 'advertise', topic: '/cmd_vel' });
+    expect(fake.statusChecks()[0]).toMatchObject({ service: '/rosapi/subscribers', args: { topic: '/cmd_vel' } });
     expect(result.current.connection).toBe('connected');
   });
 
@@ -535,7 +536,45 @@ describe('safety stops', () => {
     await rerender({ url: 'ws://10.0.0.7:9100' });
     await advance(10);
     const oldCommands = fake.sent.filter((m) => m.url === ROBOT && m.op === 'publish');
-    expect(oldCommands.at(-1)!.msg.speed).toBe(0);
+    expect(oldCommands.at(-1)!.msg.twist.linear.x).toBe(0);
+  });
+});
+
+describe('dead connections', () => {
+  it('a link that goes silent mid-drive is replaced, and the held arrow keeps driving on the new one', async () => {
+    const { result } = await setup();
+    await run(() => result.current.setArrows(hold('up')));
+    fake.socket().silenced = true; // Wi-Fi drops: the socket still looks open, nothing comes back
+
+    // The next driver check gets no answer, so the dead link is dropped and a fresh one opened.
+    await advance(STATUS_POLL_MS + REQUEST_TIMEOUT_MS);
+    expect(fake.sockets).toHaveLength(2);
+    expect(fake.sockets[0].readyState).toBe(3);
+    const sentOnDeadLink = fake.sent.filter((m) => m.socket === 0).length;
+
+    await advance(DRIVE_HEARTBEAT_MS * 2);
+    expect(result.current.connection).toBe('connected');
+    expect(fake.sent.filter((m) => m.socket === 0)).toHaveLength(sentOnDeadLink); // nothing more on the dead link
+    const onNewLink = fake.sent.filter((m) => m.socket === 1 && m.op === 'publish');
+    expect(onNewLink.length).toBeGreaterThan(0);
+    expect(onNewLink.every((m) => m.msg.twist.linear.x > 0)).toBe(true); // still driving forward
+  });
+
+  it('an address that never answers shows "disconnected" instead of "checking" forever', async () => {
+    fake.unreachable = true;
+    const { result } = await setup();
+    expect(result.current.connection).toBe('checking');
+    await advance(CONNECT_TIMEOUT_MS);
+    expect(result.current.connection).toBe('disconnected');
+  });
+
+  it('connects once the address starts answering', async () => {
+    fake.unreachable = true;
+    const { result } = await setup();
+    await advance(CONNECT_TIMEOUT_MS);
+    fake.unreachable = false;
+    await advance(RECONNECT_MS + 10);
+    expect(result.current.connection).toBe('connected');
   });
 });
 

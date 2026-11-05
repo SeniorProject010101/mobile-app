@@ -1,9 +1,9 @@
 // The app's real robot link talking to the mock rosbridge over a real WebSocket.
 // If the app and the robot ever disagree about the protocol, units or signs, this fails.
 
-import type { AddressInfo } from 'net';
+import net, { AddressInfo } from 'net';
 import { WebSocketServer } from 'ws';
-import { REQUEST_TIMEOUT_MS } from '../../src/api/config';
+import { CONNECT_TIMEOUT_MS, DRIVE_SPEED_MPS, REQUEST_TIMEOUT_MS } from '../../src/api/config';
 import { RobotLink } from '../../src/api/robotApi';
 import { WATCHDOG_MS, sleep, useMockRobot, waitFor } from './helpers';
 
@@ -41,13 +41,13 @@ it('reports "no-driver" when the car driver node is not running', async () => {
 it('steers left and drives forward: units and signs survive the trip through ROS', async () => {
   const { link } = await connect();
   link.sendCommand(-20, 'forward'); // app: 20° left
-  await carReaches({ steeringAngle: -20, driving: 'forward', speed: 0.5 });
+  await carReaches({ steeringAngle: -20, driving: 'forward', speed: DRIVE_SPEED_MPS });
 });
 
 it('steers right and drives backward, then stops', async () => {
   const { link } = await connect();
   link.sendCommand(30, 'backward');
-  await carReaches({ steeringAngle: 30, driving: 'backward', speed: -0.5 });
+  await carReaches({ steeringAngle: 30, driving: 'backward', speed: -DRIVE_SPEED_MPS });
   link.sendCommand(30, 'stop');
   await carReaches({ steeringAngle: 30, driving: 'stop', speed: 0 });
 });
@@ -62,7 +62,7 @@ it('every message the app sends is valid: rosbridge reports no errors', async ()
   expect(mock.log.filter((l) => l.startsWith('error'))).toEqual([]);
 });
 
-it('the app heartbeat (every 200 ms) is fast enough to beat the robot watchdog', async () => {
+it('the app heartbeat (every 100 ms) is fast enough to beat the robot watchdog', async () => {
   // Same ratio as the app: heartbeat interval well under the watchdog window.
   const { link } = await connect();
   for (let i = 0; i < 5; i++) {
@@ -102,4 +102,42 @@ it(`reports "disconnected" when the server accepts the connection but never answ
     for (const c of silent.clients) c.terminate();
     await new Promise((r) => silent.close(r));
   }
+});
+
+describe('dead ends (real sockets)', () => {
+  it('a link that goes silent without closing is replaced by a working one', async () => {
+    const { link } = await connect();
+    link.sendCommand(0, 'forward');
+    await carReaches({ driving: 'forward' });
+
+    mock.robot.freezeClients(); // the link is dead but still looks open
+    expect(await link.checkStatus()).toBe('disconnected');
+    await waitFor(() => link.isOpen); // a fresh connection, straight away
+    expect(await link.checkStatus()).toBe('connected');
+    link.sendCommand(-10, 'backward');
+    await carReaches({ driving: 'backward', steeringAngle: -10 });
+  }, 10_000);
+
+  it(`gives up on a connection attempt that never completes after ${CONNECT_TIMEOUT_MS} ms`, async () => {
+    // Accepts the TCP connection but never answers the WebSocket handshake.
+    const sockets: net.Socket[] = [];
+    const hang = net.createServer((s) => sockets.push(s));
+    await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r));
+    try {
+      let closedAt = 0;
+      const started = Date.now();
+      const link = new RobotLink(`ws://127.0.0.1:${(hang.address() as AddressInfo).port}`, {
+        onClose: () => (closedAt ||= Date.now()),
+      });
+      links.push(link);
+      await waitFor(() => closedAt > 0, CONNECT_TIMEOUT_MS + 1000);
+      expect(closedAt - started).toBeGreaterThanOrEqual(CONNECT_TIMEOUT_MS - 50);
+      expect(await link.checkStatus()).toBe('disconnected');
+    } finally {
+      links.forEach((l) => l.close());
+      links = [];
+      sockets.forEach((s) => s.destroy());
+      await new Promise((r) => hang.close(r));
+    }
+  }, 10_000);
 });

@@ -86,7 +86,7 @@ If the phone still can't connect: make sure it's on the same Wi-Fi as the comput
 ## Tests
 
 ```bash
-npm test             # feature tests for the app and the mock robot (~3 s)
+npm test             # feature tests for the app and the mock robot (~8 s)
 npm run test:build   # type check + Expo health check + web/iOS/Android bundles
 ```
 
@@ -99,40 +99,48 @@ The car runs ROS 2 on a Raspberry Pi (Ubuntu). The app talks to it through
 WebSocket, which rosbridge turns into ROS topics. `robot-mock/server.js` is a working reference.
 
 ```
-Phone app ──WebSocket ws://<pi-ip>:9090──► rosbridge_server ──/drive_cmd──► car driver node ──► servo + motor
+Phone app ──WebSocket ws://<pi-ip>:9090──► rosbridge_server ──/cmd_vel──► car driver node ──► servo + motor
 ```
 
 **On the Pi** (ROS 2 Jazzy on Ubuntu 24.04; use `humble` on 22.04):
 
 ```bash
-sudo apt install ros-jazzy-rosbridge-suite ros-jazzy-ackermann-msgs
+sudo apt install ros-jazzy-rosbridge-suite
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml   # port 9090, also starts rosapi
 ```
 
-plus a **car driver node** (not part of this repo) that subscribes to `/drive_cmd` and moves
-the steering servo and drive motor.
+plus a **car driver node** (not part of this repo) that subscribes to `/cmd_vel` and moves
+the steering servo and drive motor. This is the same topic and message the keyboard teleop
+script `src/api/app.py` uses.
 
 **What the app sends:**
 
 | What | Message |
 | --- | --- |
-| On connect | `{"op": "advertise", "topic": "/drive_cmd", "type": "ackermann_msgs/msg/AckermannDrive"}` |
-| Every command | `{"op": "publish", "topic": "/drive_cmd", "msg": {"steering_angle": <rad>, "speed": <m/s>}}` |
-| Every 2 s | `{"op": "call_service", "service": "/rosapi/subscribers", "args": {"topic": "/drive_cmd"}}` |
+| On connect | `{"op": "advertise", "topic": "/cmd_vel", "type": "geometry_msgs/msg/TwistStamped"}` |
+| Every command | `{"op": "publish", "topic": "/cmd_vel", "msg": {"header": {...}, "twist": {"linear": {"x": <m/s>, ...}, "angular": {"z": <rad/s>, ...}}}}` |
+| Every 2 s | `{"op": "call_service", "service": "/rosapi/subscribers", "args": {"topic": "/cmd_vel"}}` |
 
-- **`steering_angle`** is in radians and follows the ROS convention: **positive = left**. The
-  app shows degrees with negative = left, and flips the sign when sending. Range ±45° (±0.785 rad).
-- **`speed`** is `0.5` m/s forward, `-0.5` backward, `0` stopped (`DRIVE_SPEED_MPS` in `config.ts`).
-- Every message carries **both** the angle and the speed. The other `AckermannDrive` fields are left at 0.
+- **`twist.linear.x`** is the speed: `1.0` m/s forward, `-1.0` backward, `0` stopped
+  (`DRIVE_SPEED_MPS` in `config.ts`).
+- **`twist.angular.z`** is a yaw rate in rad/s and follows the ROS convention: **positive = left**.
+  The app shows the wheel angle in degrees with negative = left and scales it so full lock (±45°)
+  sends ±0.3 rad/s (`TURN_RATE_AT_FULL_LOCK`). When reversing, the sign flips again so the
+  wheels still point the way the driver chose (same rule as `app.py`).
+- Every message carries **both** the steering and the speed. All other fields are 0.
 - The **connection light** uses rosapi's `/rosapi/subscribers` service: green if the car driver
-  node subscribes to `/drive_cmd`, amber if rosbridge is up but nothing is listening, red if
+  node subscribes to `/cmd_vel`, amber if rosbridge is up but nothing is listening, red if
   rosbridge can't be reached (or doesn't answer within 1.5 s).
-- Errors that rosbridge reports (for example `ackermann_msgs` not installed) are shown on screen.
+- Errors that rosbridge reports (for example an unknown message type) are shown on screen.
 - The app reconnects by itself every 2 s after the connection drops, and advertises again.
+- **Dead connections:** if Wi-Fi drops, a WebSocket can stay "open" while nothing gets
+  through. When a driver check gets no answer within 1.5 s, the app throws that connection
+  away and opens a fresh one, so commands never pile up behind a dead link. A connection
+  attempt that gets no answer at all is given up after 3 s and retried.
 
 **Rules the car driver node should follow:**
 
-- **Watchdog:** while ▲ or ▼ is held, the app re-sends the message every 200 ms. If no
+- **Watchdog:** while ▲ or ▼ is held, the app re-sends the message every 100 ms. If no
   message arrives for 500 ms, set the speed to 0 (keep the steering where it is). That way the
   car stops if the phone disconnects or the app crashes mid-drive.
 - **Steering** messages arrive at most every 100 ms while ◀ / ▶ / Center is held, and the last
@@ -170,7 +178,7 @@ virtual environment, so the whole toolchain stays contained in `.venv/`.
 | `src/components/SteeringSlider.tsx` | Display-only steering gauge |
 | `src/components/WheelIndicator.tsx` | Top-down car sketch showing the wheel angle and drive direction |
 | `src/hooks/useRobotController.ts` | Held arrows → steering and drive commands, steering rate limit, drive heartbeat, connection check |
-| `src/api/robotApi.ts` | Robot link: app units → `AckermannDrive` messages, car driver check, stop on disconnect |
+| `src/api/robotApi.ts` | Robot link: app units → `TwistStamped` messages on `/cmd_vel`, car driver check, stop on disconnect |
 | `src/api/rosbridge.ts` | Small rosbridge client (WebSocket JSON): advertise, publish, service calls, auto-reconnect |
 | `src/api/config.ts` | Port, topic, message type, speed, angle limit, timings |
 | `src/api/robotAddress.ts` | Picks the starting robot address for web vs. phone; tidies typed addresses |

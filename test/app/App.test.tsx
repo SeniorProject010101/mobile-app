@@ -103,7 +103,7 @@ describe('robot address', () => {
     expect(fake.statusChecks().at(-1)!.url).toBe('ws://192.168.1.50:9090');
 
     await finger.press(1, 'up');
-    expect(fake.sent.at(-1)).toMatchObject({ url: 'ws://192.168.1.50:9090', op: 'publish', topic: '/drive_cmd' });
+    expect(fake.sent.at(-1)).toMatchObject({ url: 'ws://192.168.1.50:9090', op: 'publish', topic: '/cmd_vel' });
     await finger.lift(1);
   });
 

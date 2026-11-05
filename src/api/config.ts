@@ -15,11 +15,16 @@ export const ROBOT_PORT = 9090;
 
 // The app publishes one message type on one topic. The car's driver node
 // subscribes to it and moves the steering servo and drive motor.
-export const DRIVE_TOPIC = '/drive_cmd';
-export const DRIVE_MSG_TYPE = 'ackermann_msgs/msg/AckermannDrive';
+// Same topic and type as the keyboard teleop script (src/api/app.py).
+export const DRIVE_TOPIC = '/cmd_vel';
+export const DRIVE_MSG_TYPE = 'geometry_msgs/msg/TwistStamped';
+
+// twist.angular.z (rad/s) sent when the wheels are at full lock (MAX_STEERING_ANGLE).
+// Smaller angles scale down from this. Matches app.py's --turn default.
+export const TURN_RATE_AT_FULL_LOCK = 0.3;
 
 // Rear-wheel speed while ▲ / ▼ is held, in metres per second.
-export const DRIVE_SPEED_MPS = 0.5;
+export const DRIVE_SPEED_MPS = 1.0;
 
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;
@@ -34,10 +39,13 @@ export const REQUEST_TIMEOUT_MS = 1500;
 // After the connection drops, try again this often.
 export const RECONNECT_MS = 2000;
 
+// Give up on a connection attempt that gets no answer after this long, and try again.
+export const CONNECT_TIMEOUT_MS = 3000;
+
 // While forward or backward is held, the drive message is re-sent this often.
 // The car's driver node should stop the motor if it hears nothing for
 // ROBOT_WATCHDOG_MS, so the car halts if the phone disconnects mid-drive.
-export const DRIVE_HEARTBEAT_MS = 200;
+export const DRIVE_HEARTBEAT_MS = 100; // 10 Hz, same rate as app.py
 export const ROBOT_WATCHDOG_MS = 500;
 
 // While a left/right arrow is held, the wheels turn STEERING_STEP_DEG every

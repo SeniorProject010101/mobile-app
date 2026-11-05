@@ -57,7 +57,7 @@ export async function rawClient(url: string) {
       return received.splice(i, 1)[0];
     },
     /** Sends advertise for the drive topic. */
-    advertise: () => socket.send(JSON.stringify({ op: 'advertise', topic: '/drive_cmd', type: 'ackermann_msgs/msg/AckermannDrive' })),
+    advertise: () => socket.send(JSON.stringify({ op: 'advertise', topic: '/cmd_vel', type: 'geometry_msgs/msg/TwistStamped' })),
     close: () => socket.close(),
   };
 }

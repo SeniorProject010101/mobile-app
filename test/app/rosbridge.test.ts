@@ -6,6 +6,7 @@ import { FakeBridge, installFakeBridge } from '../helpers/fakeBridge';
 
 const URL = 'ws://robot.local:9090';
 const RECONNECT = 1000;
+const CONNECT_TIMEOUT = 3000;
 
 let bridge: FakeBridge;
 let clients: RosbridgeClient[];
@@ -28,7 +29,7 @@ const retry = () => tick(RECONNECT + 1);
 
 function connect(events = {}) {
   const handlers = { onOpen: jest.fn(), onClose: jest.fn(), onError: jest.fn(), ...events };
-  const client = new RosbridgeClient(URL, handlers, RECONNECT);
+  const client = new RosbridgeClient(URL, handlers, RECONNECT, CONNECT_TIMEOUT);
   clients.push(client);
   return { client, ...handlers };
 }
@@ -57,11 +58,11 @@ describe('connecting', () => {
 describe('advertise', () => {
   it('is sent as soon as the connection opens', async () => {
     const { client } = connect();
-    client.advertise('/drive_cmd', 'ackermann_msgs/msg/AckermannDrive');
+    client.advertise('/cmd_vel', 'geometry_msgs/msg/TwistStamped');
     expect(bridge.sent).toEqual([]); // not open yet
     await tick();
     expect(bridge.sent).toEqual([
-      { url: URL, op: 'advertise', topic: '/drive_cmd', type: 'ackermann_msgs/msg/AckermannDrive' },
+      { url: URL, socket: 0, op: 'advertise', topic: '/cmd_vel', type: 'geometry_msgs/msg/TwistStamped' },
     ]);
   });
 
@@ -69,12 +70,12 @@ describe('advertise', () => {
     const { client } = connect();
     await tick();
     client.advertise('/a', 'std_msgs/msg/String');
-    expect(bridge.sent).toEqual([{ url: URL, op: 'advertise', topic: '/a', type: 'std_msgs/msg/String' }]);
+    expect(bridge.sent).toEqual([{ url: URL, socket: 0, op: 'advertise', topic: '/a', type: 'std_msgs/msg/String' }]);
   });
 
   it('is repeated on every reconnect, before anything is published', async () => {
     const { client } = connect();
-    client.advertise('/drive_cmd', 'ackermann_msgs/msg/AckermannDrive');
+    client.advertise('/cmd_vel', 'geometry_msgs/msg/TwistStamped');
     await tick();
     bridge.socket().drop();
     await retry();
@@ -87,13 +88,13 @@ describe('publish', () => {
   it('sends {"op": "publish", topic, msg}', async () => {
     const { client } = connect();
     await tick();
-    expect(client.publish('/drive_cmd', { speed: 0.5 })).toBe(true);
-    expect(bridge.sent.at(-1)).toEqual({ url: URL, op: 'publish', topic: '/drive_cmd', msg: { speed: 0.5 } });
+    expect(client.publish('/cmd_vel', { speed: 0.5 })).toBe(true);
+    expect(bridge.sent.at(-1)).toEqual({ url: URL, socket: 0, op: 'publish', topic: '/cmd_vel', msg: { speed: 0.5 } });
   });
 
   it('sends nothing and returns false while disconnected', () => {
     const { client } = connect();
-    expect(client.publish('/drive_cmd', { speed: 0.5 })).toBe(false);
+    expect(client.publish('/cmd_vel', { speed: 0.5 })).toBe(false);
     expect(bridge.sent).toEqual([]);
   });
 });
@@ -102,11 +103,11 @@ describe('callService', () => {
   it('sends {"op": "call_service", id, service, args} and returns the reply values', async () => {
     const { client } = connect();
     await tick();
-    const result = client.callService('/rosapi/subscribers', { topic: '/drive_cmd' }, 1000);
+    const result = client.callService('/rosapi/subscribers', { topic: '/cmd_vel' }, 1000);
     expect(bridge.sent.at(-1)).toMatchObject({
       op: 'call_service',
       service: '/rosapi/subscribers',
-      args: { topic: '/drive_cmd' },
+      args: { topic: '/cmd_vel' },
       id: expect.any(String),
     });
     await tick();
@@ -217,6 +218,85 @@ describe('reconnecting', () => {
     bridge.socket().drop();
     client.close();
     await tick(RECONNECT * 5);
+    expect(bridge.sockets).toHaveLength(1);
+  });
+});
+
+describe('dead ends', () => {
+  it(`gives up on an attempt that gets no answer after ${CONNECT_TIMEOUT} ms, then retries`, async () => {
+    bridge.unreachable = true;
+    const { client, onClose } = connect();
+    await tick(CONNECT_TIMEOUT - 1);
+    expect(onClose).not.toHaveBeenCalled(); // still trying
+    await tick(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(bridge.sockets[0].readyState).toBe(3); // the hanging attempt is closed
+
+    bridge.unreachable = false;
+    await retry();
+    expect(bridge.sockets).toHaveLength(2);
+    expect(client.isOpen).toBe(true);
+  });
+
+  it('keeps retrying while the address stays unreachable', async () => {
+    bridge.unreachable = true;
+    const { onClose } = connect();
+    for (let i = 0; i < 3; i++) await tick(CONNECT_TIMEOUT + RECONNECT);
+    expect(bridge.sockets.length).toBeGreaterThanOrEqual(3);
+    expect(onClose.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('does not time out a connection that opened', async () => {
+    const { client, onClose } = connect();
+    await tick();
+    await tick(CONNECT_TIMEOUT * 3);
+    expect(client.isOpen).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('reconnect() drops a silent connection and opens a fresh one straight away', async () => {
+    const { client, onClose, onOpen } = connect();
+    client.advertise('/cmd_vel', 'geometry_msgs/msg/TwistStamped');
+    await tick();
+    const dead = bridge.socket();
+
+    client.reconnect();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(dead.readyState).toBe(3);
+    expect(bridge.sockets).toHaveLength(2); // no waiting for the retry delay
+    expect(client.publish('/cmd_vel', { speed: 0.5 })).toBe(false); // nothing queued meanwhile
+
+    await tick();
+    expect(client.isOpen).toBe(true);
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(bridge.sent.filter((m) => m.op === 'advertise').map((m) => m.socket)).toEqual([0, 1]);
+  });
+
+  it('nothing more goes out on the dropped connection', async () => {
+    const { client } = connect();
+    await tick();
+    client.reconnect();
+    await tick();
+    client.publish('/cmd_vel', { speed: 0.5 });
+    expect(bridge.sent.filter((m) => m.socket === 0)).toEqual([]);
+    expect(bridge.sent.filter((m) => m.socket === 1)).toHaveLength(1);
+  });
+
+  it('reconnect() fails any service call still waiting on the old connection', async () => {
+    const { client } = connect();
+    await tick();
+    bridge.silent = true;
+    const call = client.callService('/x', {}, 10_000);
+    client.reconnect();
+    expect(await call).toEqual({ ok: false, error: 'connection closed', answered: false });
+  });
+
+  it('reconnect() after close() does nothing', async () => {
+    const { client } = connect();
+    await tick();
+    client.close();
+    client.reconnect();
+    await tick(RECONNECT * 3);
     expect(bridge.sockets).toHaveLength(1);
   });
 });

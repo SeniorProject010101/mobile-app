@@ -5,7 +5,14 @@
 import { rawClient, roundTrip, sleep, useMockRobot, WATCHDOG_MS } from './helpers';
 
 const mock = useMockRobot();
-const DEG = Math.PI / 180;
+/** Yaw rate (rad/s) per degree of wheel angle: 0.3 rad/s = full lock (45°). */
+const PER_DEG = 0.3 / 45;
+
+/** A TwistStamped message. yawRate: rad/s, positive = left. speed: m/s. */
+const twist = (yawRate: number, speed: number) => ({
+  header: { stamp: { sec: 0, nanosec: 0 }, frame_id: '' },
+  twist: { linear: { x: speed, y: 0, z: 0 }, angular: { x: 0, y: 0, z: yawRate } },
+});
 
 /** A client that has advertised the drive topic. */
 async function driver() {
@@ -15,7 +22,7 @@ async function driver() {
 }
 
 const publish = (c: Awaited<ReturnType<typeof rawClient>>, msg: object) =>
-  c.send({ op: 'publish', topic: '/drive_cmd', msg });
+  c.send({ op: 'publish', topic: '/cmd_vel', msg });
 
 const errorReply = (m: any) => m.op === 'status' && m.level === 'error';
 
@@ -32,35 +39,42 @@ describe('connecting', () => {
 });
 
 describe('advertise', () => {
-  it(`accepts ackermann_msgs/msg/AckermannDrive on /drive_cmd`, async () => {
+  it(`accepts geometry_msgs/msg/TwistStamped on /cmd_vel`, async () => {
     const c = await driver();
     await roundTrip(c);
     expect(c.received.filter(errorReply)).toEqual([]);
-    expect(mock.log).toContain('advertised /drive_cmd [ackermann_msgs/msg/AckermannDrive]');
+    expect(mock.log).toContain('advertised /cmd_vel [geometry_msgs/msg/TwistStamped]');
   });
 
   it('rejects the wrong message type', async () => {
     const c = await rawClient(mock.url);
-    c.send({ op: 'advertise', topic: '/drive_cmd', type: 'geometry_msgs/msg/Twist' });
-    expect((await c.next(errorReply)).msg).toMatch(/has type ackermann_msgs\/msg\/AckermannDrive, not geometry_msgs\/msg\/Twist/);
+    c.send({ op: 'advertise', topic: '/cmd_vel', type: 'geometry_msgs/msg/Twist' });
+    expect((await c.next(errorReply)).msg).toMatch(/has type geometry_msgs\/msg\/TwistStamped, not geometry_msgs\/msg\/Twist/);
   });
 
   it('rejects topics it does not know', async () => {
     const c = await rawClient(mock.url);
-    c.send({ op: 'advertise', topic: '/cmd_vel', type: 'geometry_msgs/msg/Twist' });
-    expect((await c.next(errorReply)).msg).toMatch(/only knows \/drive_cmd/);
+    c.send({ op: 'advertise', topic: '/drive_cmd', type: 'geometry_msgs/msg/TwistStamped' });
+    expect((await c.next(errorReply)).msg).toMatch(/only knows \/cmd_vel/);
   });
 });
 
 describe('publish (the simulated car driver node)', () => {
-  it('converts ROS units back: positive radians = left = negative degrees in the app', async () => {
+  it('converts ROS units back: positive yaw rate = left = negative degrees in the app', async () => {
     const c = await driver();
-    publish(c, { steering_angle: 20 * DEG, speed: 0 });
+    publish(c, twist(20 * PER_DEG, 0));
     await roundTrip(c);
     expect(mock.robot.state.steeringAngle).toBe(-20);
-    publish(c, { steering_angle: -30 * DEG, speed: 0 });
+    publish(c, twist(-30 * PER_DEG, 0));
     await roundTrip(c);
     expect(mock.robot.state.steeringAngle).toBe(30);
+  });
+
+  it('flips the yaw rate back when reversing (like app.py)', async () => {
+    const c = await driver();
+    publish(c, twist(-20 * PER_DEG, -0.5));
+    await roundTrip(c);
+    expect(mock.robot.state).toMatchObject({ steeringAngle: -20, driving: 'backward' });
   });
 
   it.each([
@@ -69,21 +83,21 @@ describe('publish (the simulated car driver node)', () => {
     [0, 'stop'],
   ] as const)('speed %p drives %s', async (speed, driving) => {
     const c = await driver();
-    publish(c, { steering_angle: 0, speed });
+    publish(c, twist(0, speed));
     await roundTrip(c);
     expect(mock.robot.state).toMatchObject({ speed, driving });
   });
 
   it('caps the steering at 45°', async () => {
     const c = await driver();
-    publish(c, { steering_angle: 90 * DEG, speed: 0 });
+    publish(c, twist(90 * PER_DEG, 0));
     await roundTrip(c);
     expect(mock.robot.state.steeringAngle).toBe(-45);
   });
 
   it('treats missing fields as 0, like rosbridge does', async () => {
     const c = await driver();
-    publish(c, { steering_angle: 10 * DEG, speed: 0.5 });
+    publish(c, twist(10 * PER_DEG, 0.5));
     publish(c, {});
     await roundTrip(c);
     expect(mock.robot.state).toEqual({ steeringAngle: 0, speed: 0, driving: 'stop' });
@@ -91,7 +105,7 @@ describe('publish (the simulated car driver node)', () => {
 
   it('logs each change', async () => {
     const c = await driver();
-    publish(c, { steering_angle: 10 * DEG, speed: 0.5 });
+    publish(c, twist(10 * PER_DEG, 0.5));
     await roundTrip(c);
     expect(mock.log).toEqual(expect.arrayContaining(['steering -> -10°', 'drive -> forward (0.5 m/s)']));
   });
@@ -100,15 +114,16 @@ describe('publish (the simulated car driver node)', () => {
     const other = await driver();
     await roundTrip(other);
     const c = await rawClient(mock.url);
-    publish(c, { speed: 0.5 });
-    expect((await c.next(errorReply)).msg).toMatch(/advertise \/drive_cmd before publishing/);
+    publish(c, twist(0, 0.5));
+    expect((await c.next(errorReply)).msg).toMatch(/advertise \/cmd_vel before publishing/);
     expect(mock.robot.state.driving).toBe('stop');
   });
 
   it.each([
-    [{ op: 'publish', topic: '/drive_cmd', msg: 'fast' }, /msg must be a JSON object/],
-    [{ op: 'publish', topic: '/drive_cmd', msg: { speed: 'fast' } }, /speed must be a number/],
-    [{ op: 'publish', topic: '/drive_cmd', msg: { steering_angle: null } }, /steering_angle must be a number/],
+    [{ op: 'publish', topic: '/cmd_vel', msg: 'fast' }, /msg must be a JSON object/],
+    [{ op: 'publish', topic: '/cmd_vel', msg: { twist: 'fast' } }, /twist must be a JSON object/],
+    [{ op: 'publish', topic: '/cmd_vel', msg: { twist: { linear: { x: 'fast' } } } }, /twist.linear.x must be a number/],
+    [{ op: 'publish', topic: '/cmd_vel', msg: { twist: { angular: { z: null } } } }, /twist.angular.z must be a number/],
   ])('rejects a bad message %p', async (message, error) => {
     const c = await driver();
     c.send(message);
@@ -120,7 +135,7 @@ describe('publish (the simulated car driver node)', () => {
 describe('watchdog', () => {
   it.each([0.5, -0.5])('stops the motor by itself if speed %p is not repeated in time', async (speed) => {
     const c = await driver();
-    publish(c, { steering_angle: 15 * DEG, speed });
+    publish(c, twist(Math.sign(speed) * 15 * PER_DEG, speed)); // 15° left (yaw flips when reversing)
     await sleep(WATCHDOG_MS + 100);
     expect(mock.robot.state).toEqual({ steeringAngle: -15, speed: 0, driving: 'stop' }); // steering stays
     expect(mock.log).toContain('drive -> stop (watchdog: no message)');
@@ -129,7 +144,7 @@ describe('watchdog', () => {
   it('keeps driving while messages keep arriving', async () => {
     const c = await driver();
     for (let i = 0; i < 6; i++) {
-      publish(c, { speed: 0.5 });
+      publish(c, twist(0, 0.5));
       await sleep(WATCHDOG_MS / 3);
     }
     expect(mock.robot.state.driving).toBe('forward');
@@ -137,15 +152,15 @@ describe('watchdog', () => {
 
   it('a stop cancels the watchdog cleanly', async () => {
     const c = await driver();
-    publish(c, { speed: 0.5 });
-    publish(c, { speed: 0 });
+    publish(c, twist(0, 0.5));
+    publish(c, twist(0, 0));
     await sleep(WATCHDOG_MS + 100);
     expect(mock.log.filter((l) => l.includes('watchdog'))).toEqual([]);
   });
 
   it('stops the car when the connection drops mid-drive', async () => {
     const c = await driver();
-    publish(c, { speed: 0.5 });
+    publish(c, twist(0, 0.5));
     await roundTrip(c);
     mock.robot.disconnectAll();
     await sleep(WATCHDOG_MS + 100);
@@ -160,8 +175,8 @@ describe('call_service /rosapi/subscribers (is the car driver running?)', () => 
     return c.next((m) => m.id === 'q1');
   };
 
-  it('lists the car driver node for /drive_cmd', async () => {
-    expect(await ask('/drive_cmd')).toEqual({
+  it('lists the car driver node for /cmd_vel', async () => {
+    expect(await ask('/cmd_vel')).toEqual({
       op: 'service_response',
       id: 'q1',
       service: '/rosapi/subscribers',
@@ -176,9 +191,9 @@ describe('call_service /rosapi/subscribers (is the car driver running?)', () => 
 
   it('lists nobody when the driver node is not running, and the car ignores commands', async () => {
     mock.robot.driverRunning = false;
-    expect((await ask('/drive_cmd')).values).toEqual({ subscribers: [] });
+    expect((await ask('/cmd_vel')).values).toEqual({ subscribers: [] });
     const c = await driver();
-    publish(c, { speed: 0.5 });
+    publish(c, twist(0, 0.5));
     await roundTrip(c);
     expect(mock.robot.state.driving).toBe('stop');
   });
@@ -195,8 +210,8 @@ describe('bad input', () => {
   it.each([
     ['not json', /not valid JSON/],
     [JSON.stringify([1, 2]), /without an op/],
-    [JSON.stringify({ topic: '/drive_cmd' }), /without an op/],
-    [JSON.stringify({ op: 'subscribe', topic: '/drive_cmd' }), /Unsupported op subscribe/],
+    [JSON.stringify({ topic: '/cmd_vel' }), /without an op/],
+    [JSON.stringify({ op: 'subscribe', topic: '/cmd_vel' }), /Unsupported op subscribe/],
   ])('answers %p with a status error', async (raw, error) => {
     const c = await rawClient(mock.url);
     c.send(raw);

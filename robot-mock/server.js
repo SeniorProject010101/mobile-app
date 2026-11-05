@@ -6,8 +6,8 @@
 //   PORT=9100 npm run mock-robot
 //
 // What it supports (just what the app uses, and strict about it):
-//   advertise / unadvertise    - only ackermann_msgs/msg/AckermannDrive on /drive_cmd
-//   publish                    - on /drive_cmd, after advertising it
+//   advertise / unadvertise    - only geometry_msgs/msg/TwistStamped on /cmd_vel
+//   publish                    - on /cmd_vel, after advertising it
 //   call_service               - /rosapi/subscribers (who listens to a topic)
 // Anything else gets the same kind of {"op": "status", "level": "error"} reply rosbridge sends.
 //
@@ -18,10 +18,11 @@
 const http = require('http');
 const { WebSocketServer } = require('ws');
 
-const DRIVE_TOPIC = '/drive_cmd';
-const DRIVE_MSG_TYPE = 'ackermann_msgs/msg/AckermannDrive';
+const DRIVE_TOPIC = '/cmd_vel';
+const DRIVE_MSG_TYPE = 'geometry_msgs/msg/TwistStamped';
 const DRIVER_NODE = '/car_driver';
 const MAX_STEERING_ANGLE = 45; // degrees
+const TURN_RATE_AT_FULL_LOCK = 0.3; // twist.angular.z (rad/s) at full lock, like app.py
 const DEFAULT_WATCHDOG_MS = 500; // stop the motor if no drive message arrives within this window
 
 function defaultLog(msg) {
@@ -31,9 +32,13 @@ function defaultLog(msg) {
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 
-/** ROS AckermannDrive (radians, positive = left) -> degrees, negative = left. */
-function steeringDegrees(radians) {
-  const deg = Math.round((-radians * 180) / Math.PI) || 0;
+/**
+ * TwistStamped yaw rate (rad/s, positive = left) -> wheel angle in degrees, negative = left.
+ * When reversing the yaw rate is flipped, so flip it back to get the wheel direction.
+ */
+function steeringDegrees(yawRate, speed) {
+  const wheelRate = speed < 0 ? -yawRate : yawRate;
+  const deg = Math.round((-wheelRate / TURN_RATE_AT_FULL_LOCK) * MAX_STEERING_ANGLE) || 0;
   return Math.max(-MAX_STEERING_ANGLE, Math.min(MAX_STEERING_ANGLE, deg));
 }
 
@@ -45,17 +50,21 @@ const drivingFor = (speed) => (speed > 0 ? 'forward' : speed < 0 ? 'backward' : 
  *   robot.state          - { steeringAngle (deg, negative = left), speed (m/s), driving }
  *   robot.driverRunning  - set false to simulate the car's driver node being down
  *   robot.disconnectAll() - drop every client connection (like the Wi-Fi cutting out)
+ *   robot.freezeClients() - current connections stay open but go silent: messages are
+ *                           ignored and nothing is sent back (a dead link that never closes).
+ *                           New connections work normally.
  * Options: watchdogMs (default 500), log (default prints to console).
  */
 function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog } = {}) {
   const state = { steeringAngle: 0, speed: 0, driving: 'stop' };
-  const robot = { state, driverRunning: true, disconnectAll: () => {} };
+  const robot = { state, driverRunning: true, disconnectAll: () => {}, freezeClients: () => {} };
+  const frozen = new WeakSet();
   let watchdog = null;
 
   // ---- simulated car driver node ----
   function driverReceive(msg) {
-    const steeringAngle = steeringDegrees(msg.steering_angle ?? 0);
-    const speed = msg.speed ?? 0;
+    const speed = msg.twist?.linear?.x ?? 0;
+    const steeringAngle = steeringDegrees(msg.twist?.angular?.z ?? 0, speed);
     const driving = drivingFor(speed);
     if (steeringAngle !== state.steeringAngle) log(`steering -> ${steeringAngle}°`);
     if (driving !== state.driving) log(`drive -> ${driving}${speed ? ` (${speed} m/s)` : ''}`);
@@ -89,6 +98,7 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
     };
 
     socket.on('message', (raw) => {
+      if (frozen.has(socket)) return;
       let m;
       try {
         m = JSON.parse(String(raw));
@@ -114,8 +124,14 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
           if (!advertised.has(m.topic)) return error(`publish: advertise ${m.topic} before publishing to it`, m.id);
           const msg = m.msg;
           if (!isObject(msg)) return error('publish: msg must be a JSON object', m.id);
-          for (const field of ['steering_angle', 'speed']) {
-            if (field in msg && !isNumber(msg[field])) return error(`publish: ${field} must be a number`, m.id);
+          if ('twist' in msg && !isObject(msg.twist)) return error('publish: twist must be a JSON object', m.id);
+          for (const part of ['linear', 'angular']) {
+            const vec = msg.twist?.[part];
+            if (vec === undefined) continue;
+            if (!isObject(vec)) return error(`publish: twist.${part} must be a JSON object`, m.id);
+            for (const axis of ['x', 'y', 'z']) {
+              if (axis in vec && !isNumber(vec[axis])) return error(`publish: twist.${part}.${axis} must be a number`, m.id);
+            }
           }
           if (robot.driverRunning) driverReceive(msg);
           return;
@@ -144,6 +160,10 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
     socket.on('close', () => log(`client disconnected (${who})`));
   });
 
+  robot.freezeClients = () => {
+    for (const client of wss.clients) frozen.add(client);
+    log('froze current connections (simulated dead link)');
+  };
   robot.disconnectAll = () => {
     for (const client of wss.clients) client.terminate();
   };
@@ -164,7 +184,7 @@ function lanAddresses() {
     .map((a) => a.address);
 }
 
-module.exports = { createRobotServer, lanAddresses, MAX_STEERING_ANGLE, DRIVE_TOPIC, DRIVE_MSG_TYPE };
+module.exports = { createRobotServer, lanAddresses, MAX_STEERING_ANGLE, TURN_RATE_AT_FULL_LOCK, DRIVE_TOPIC, DRIVE_MSG_TYPE };
 
 if (require.main === module) {
   const PORT = process.env.PORT ? Number(process.env.PORT) : 9090; // PORT=0 picks any free port

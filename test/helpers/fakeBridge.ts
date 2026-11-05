@@ -4,6 +4,8 @@
 
 export interface SentMessage {
   url: string;
+  /** Which connection it went out on: 0 = the first socket, 1 = the next... */
+  socket: number;
   op: string;
   [key: string]: any;
 }
@@ -20,17 +22,21 @@ export function installFakeBridge() {
   const bridge = {
     sockets,
     sent,
-    /** The car driver node is subscribed to /drive_cmd. */
+    /** The car driver node is subscribed to /cmd_vel. */
     driverRunning: true,
     /** When true, service calls are never answered. */
     silent: false,
     /** When true, new connections fail. */
     offline: false,
+    /** When true, new connections never open or fail: no answer at all from the address. */
+    unreachable: false,
   };
 
   class FakeSocket {
     static OPEN = 1;
     readyState = 0;
+    /** This one connection has gone dead without closing: messages vanish, nothing comes back. */
+    silenced = false;
     onopen: ((e: unknown) => void) | null = null;
     onmessage: ((e: { data: string }) => void) | null = null;
     onclose: ((e: unknown) => void) | null = null;
@@ -39,14 +45,15 @@ export function installFakeBridge() {
     constructor(readonly url: string) {
       if (!/^wss?:\/\//.test(url)) throw new SyntaxError(`The URL's scheme must be either 'ws' or 'wss'.`);
       sockets.push(this);
+      if (bridge.unreachable) return; // stays "connecting" forever
       setTimeout(() => (bridge.offline ? this.drop() : this.open()), 0);
     }
 
     send(data: string) {
       if (this.readyState !== 1) throw new Error('send() on a socket that is not open');
       const message = JSON.parse(data);
-      sent.push({ url: this.url, ...message });
-      if (message.op === 'call_service' && !bridge.silent) {
+      sent.push({ url: this.url, socket: sockets.indexOf(this), ...message });
+      if (message.op === 'call_service' && !bridge.silent && !this.silenced) {
         setTimeout(() => this.answer(message), 0);
       }
     }
@@ -81,7 +88,7 @@ export function installFakeBridge() {
         this.receive({ op: 'service_response', id: call.id, service: call.service, values: 'no such service', result: false });
         return;
       }
-      const listening = bridge.driverRunning && call.args?.topic === '/drive_cmd';
+      const listening = bridge.driverRunning && call.args?.topic === '/cmd_vel';
       this.receive({
         op: 'service_response',
         id: call.id,
@@ -94,7 +101,7 @@ export function installFakeBridge() {
 
   global.WebSocket = FakeSocket as unknown as typeof WebSocket;
 
-  const drivePublishes = () => sent.filter((m) => m.op === 'publish' && m.topic === '/drive_cmd');
+  const drivePublishes = () => sent.filter((m) => m.op === 'publish' && m.topic === '/cmd_vel');
 
   return {
     sockets,
@@ -111,14 +118,25 @@ export function installFakeBridge() {
     set silent(v: boolean) {
       bridge.silent = v;
     },
+    get unreachable() {
+      return bridge.unreachable;
+    },
+    set unreachable(v: boolean) {
+      bridge.unreachable = v;
+    },
     /** The most recent connection. */
     socket: () => sockets.at(-1)!,
     /** Every drive message, in app units. */
     commands(): Command[] {
-      return drivePublishes().map(({ msg }) => ({
-        angle: Math.round((-msg.steering_angle * 180) / Math.PI) || 0,
-        drive: msg.speed > 0 ? 'forward' : msg.speed < 0 ? 'backward' : 'stop',
-      }));
+      return drivePublishes().map(({ msg }) => {
+        const speed: number = msg.twist.linear.x;
+        // Yaw rate is flipped when reversing; flip it back to get the wheel direction.
+        const wheelRate: number = speed < 0 ? -msg.twist.angular.z : msg.twist.angular.z;
+        return {
+          angle: Math.round((-wheelRate / 0.3) * 45) || 0, // 0.3 rad/s = full lock (45°)
+          drive: speed > 0 ? 'forward' : speed < 0 ? 'backward' : 'stop',
+        };
+      });
     },
     /** Just the drive direction of each message: e.g. ['forward', 'forward', 'stop']. */
     driveCommands(): string[] {
@@ -128,7 +146,7 @@ export function installFakeBridge() {
     steeringAngles(): number[] {
       return this.commands().map((c) => c.angle);
     },
-    /** Raw AckermannDrive messages. */
+    /** Raw TwistStamped messages. */
     driveMessages: () => drivePublishes().map((m) => m.msg),
     /** The driver checks the app made. */
     statusChecks: () => sent.filter((m) => m.op === 'call_service'),

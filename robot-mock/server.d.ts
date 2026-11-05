@@ -15,10 +15,13 @@ export interface MockRobot {
   driverRunning: boolean;
   /** Drops every client connection (like the Wi-Fi cutting out). */
   disconnectAll(): void;
+  /** Current connections stay open but go silent (a dead link). New connections work normally. */
+  freezeClients(): void;
 }
 
 export function createRobotServer(options?: RobotServerOptions): Server & { robot: MockRobot };
 export const MAX_STEERING_ANGLE: number;
+export const TURN_RATE_AT_FULL_LOCK: number;
 export const DRIVE_TOPIC: string;
 export const DRIVE_MSG_TYPE: string;
 

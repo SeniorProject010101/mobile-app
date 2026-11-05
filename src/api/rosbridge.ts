@@ -5,10 +5,14 @@
 // Protocol reference: https://github.com/RobotWebTools/rosbridge_suite/blob/ros2/ROSBRIDGE_PROTOCOL.md
 //
 // - Reconnects by itself after the connection drops.
+// - A connection attempt that hangs (no answer from the address) is given up
+//   after a few seconds and retried.
+// - reconnect() throws away a connection that looks open but has gone silent
+//   (e.g. Wi-Fi dropped without the socket noticing) and starts a fresh one.
 // - Topics passed to advertise() are re-advertised after every reconnect.
 // - Errors that rosbridge reports ({"op": "status", "level": "error"}) go to onError.
 
-import { RECONNECT_MS } from './config';
+import { CONNECT_TIMEOUT_MS, RECONNECT_MS } from './config';
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -17,7 +21,7 @@ export type ServiceResult<T> = { ok: true; data: T } | { ok: false; error: strin
 
 export interface RosbridgeEvents {
   onOpen?: () => void;
-  /** The connection closed or could not be made. A reconnect is already scheduled. */
+  /** The connection closed, could not be made, or was dropped by reconnect(). A new attempt is on its way. */
   onClose?: () => void;
   /** rosbridge reported an error, or the address is invalid. */
   onError?: (message: string) => void;
@@ -36,12 +40,14 @@ export class RosbridgeClient {
   private readonly pending = new Map<string, PendingCall>();
   private nextId = 1;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(
     readonly url: string,
     private readonly events: RosbridgeEvents = {},
     private readonly reconnectMs = RECONNECT_MS,
+    private readonly connectTimeoutMs = CONNECT_TIMEOUT_MS,
   ) {
     this.connect();
   }
@@ -77,14 +83,39 @@ export class RosbridgeClient {
     });
   }
 
+  /**
+   * Throws away the current connection and connects again straight away.
+   * For a connection that still looks open but has stopped answering: nothing
+   * more is sent on it, so commands can't pile up behind a dead link.
+   */
+  reconnect() {
+    if (this.closed) return;
+    this.dropSocket();
+    this.events.onClose?.();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.connect();
+  }
+
   /** Closes the connection for good (no reconnect). Messages already sent are still delivered. */
   close() {
     this.closed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.dropSocket();
+  }
+
+  /** Forgets the current socket (its events are ignored from now on) and closes it. */
+  private dropSocket() {
     const socket = this.socket;
-    this.socket = null; // so its onclose doesn't report or reconnect
+    this.socket = null;
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     this.failPending('connection closed');
-    socket?.close();
+    try {
+      socket?.close();
+    } catch {
+      // Closing a socket that never connected can throw on some platforms; it's gone either way.
+    }
   }
 
   private connect() {
@@ -99,8 +130,18 @@ export class RosbridgeClient {
     }
     this.socket = socket;
 
+    // No answer at all (e.g. the Pi is off the network): give up and try again later.
+    this.connectTimer = setTimeout(() => {
+      if (this.socket !== socket || socket.readyState === OPEN) return;
+      this.dropSocket();
+      this.events.onClose?.();
+      this.scheduleReconnect();
+    }, this.connectTimeoutMs);
+
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      if (this.connectTimer) clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       for (const [topic, type] of this.advertised) this.send({ op: 'advertise', topic, type });
       this.events.onOpen?.();
     };
@@ -109,8 +150,7 @@ export class RosbridgeClient {
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;
-      this.socket = null;
-      this.failPending('connection closed');
+      this.dropSocket();
       this.events.onClose?.();
       this.scheduleReconnect();
     };
