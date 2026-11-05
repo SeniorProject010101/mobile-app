@@ -24,7 +24,7 @@ export const DRIVE_MSG_TYPE = 'geometry_msgs/msg/TwistStamped';
 export const TURN_RATE_AT_FULL_LOCK = 0.3;
 
 // Rear-wheel speed while ▲ / ▼ is held, in metres per second.
-export const DRIVE_SPEED_MPS = 1.0;
+export const DRIVE_SPEED_MPS = 4.0;
 
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;
