@@ -35,7 +35,9 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
     const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
 
     expect(urlInput()).toHaveDisplayValue(`ws://${COMPUTER_IP}:9090`);
-    expect(fake.sockets.map((s) => s.url)).toEqual([`ws://${COMPUTER_IP}:9090`]);
+    // One drive connection and one camera connection, both to the computer.
+    expect(fake.driveSockets().map((s) => s.url)).toEqual([`ws://${COMPUTER_IP}:9090`]);
+    expect(fake.cameraSockets().map((s) => s.url)).toEqual([`ws://${COMPUTER_IP}:9090`]);
     expect(screen.getByText('Connected')).toBeOnTheScreen();
     expect(screen.queryByText(LOCALHOST_WARNING)).not.toBeOnTheScreen();
   });

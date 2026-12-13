@@ -211,7 +211,7 @@ describe('bad input', () => {
     ['not json', /not valid JSON/],
     [JSON.stringify([1, 2]), /without an op/],
     [JSON.stringify({ topic: '/cmd_vel' }), /without an op/],
-    [JSON.stringify({ op: 'subscribe', topic: '/cmd_vel' }), /Unsupported op subscribe/],
+    [JSON.stringify({ op: 'teleport', topic: '/cmd_vel' }), /Unsupported op teleport/],
   ])('answers %p with a status error', async (raw, error) => {
     const c = await rawClient(mock.url);
     c.send(raw);

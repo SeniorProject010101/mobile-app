@@ -3,7 +3,8 @@
 
 import net, { AddressInfo } from 'net';
 import { WebSocketServer } from 'ws';
-import { CONNECT_TIMEOUT_MS, DRIVE_SPEED_MPS, REQUEST_TIMEOUT_MS } from '../../src/api/config';
+import { CameraLink } from '../../src/api/camera';
+import { CAMERA_THROTTLE_MS, CONNECT_TIMEOUT_MS, DRIVE_SPEED_MPS, REQUEST_TIMEOUT_MS } from '../../src/api/config';
 import { RobotLink } from '../../src/api/robotApi';
 import { WATCHDOG_MS, sleep, useMockRobot, waitFor } from './helpers';
 
@@ -140,4 +141,69 @@ describe('dead ends (real sockets)', () => {
       await new Promise((r) => hang.close(r));
     }
   }, 10_000);
+});
+
+describe('camera (real sockets)', () => {
+  let cameras: CameraLink[] = [];
+  afterEach(() => {
+    cameras.forEach((c) => c.close());
+    cameras = [];
+  });
+
+  function watch(url = mock.url) {
+    const frames: string[] = [];
+    const errors: string[] = [];
+    const camera = new CameraLink(url, { onFrame: (f) => frames.push(f), onError: (e) => errors.push(e) });
+    cameras.push(camera);
+    return { camera, frames, errors };
+  }
+
+  it("the app's camera link receives the mock camera's frames as pictures it can show", async () => {
+    const { frames, errors } = watch();
+    await waitFor(() => frames.length >= 3);
+    for (const f of frames) {
+      expect(f).toMatch(/^data:image\/png;base64,/);
+      const png = Buffer.from(f.split(',')[1], 'base64');
+      expect(png.subarray(1, 4).toString()).toBe('PNG');
+    }
+    expect(errors).toEqual([]);
+    expect(mock.log.filter((l) => l.startsWith('error'))).toEqual([]);
+  });
+
+  it('frames arrive no faster than the app asked for (throttle_rate)', async () => {
+    const { frames } = watch();
+    await waitFor(() => frames.length >= 1);
+    const start = frames.length;
+    await sleep(1000);
+    expect(frames.length - start).toBeLessThanOrEqual(Math.ceil(1000 / CAMERA_THROTTLE_MS) + 1);
+  });
+
+  it('finds the camera node, and notices when there is none', async () => {
+    const { camera } = watch();
+    await waitFor(() => camera.isOpen);
+    expect(await camera.checkPublisher()).toBe('yes');
+    mock.robot.cameraRunning = false;
+    expect(await camera.checkPublisher()).toBe('no');
+  });
+
+  it('video streaming does not get in the way of driving', async () => {
+    const { frames } = watch();
+    const { link } = await connect();
+    await waitFor(() => frames.length >= 2);
+    for (let i = 0; i < 5; i++) {
+      link.sendCommand(-15, 'forward');
+      await sleep(WATCHDOG_MS / 2.5);
+    }
+    await carReaches({ driving: 'forward', steeringAngle: -15 });
+    expect(await link.checkStatus()).toBe('connected');
+    link.sendCommand(-15, 'stop');
+    await carReaches({ driving: 'stop' });
+  });
+
+  it('closing the camera link stops the video at the robot', async () => {
+    const { camera, frames } = watch();
+    await waitFor(() => frames.length >= 1);
+    camera.close();
+    await waitFor(() => mock.log.some((l) => /camera: client unsubscribed \(0 watching\)/.test(l)));
+  });
 });

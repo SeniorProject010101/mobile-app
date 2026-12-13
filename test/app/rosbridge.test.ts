@@ -300,3 +300,72 @@ describe('dead ends', () => {
     expect(bridge.sockets).toHaveLength(1);
   });
 });
+
+describe('subscribe', () => {
+  const TOPIC = '/camera/image_raw/compressed';
+  const TYPE = 'sensor_msgs/msg/CompressedImage';
+  // bridge.socket() skips subscribing (camera) connections, so use the newest socket of any kind.
+  const latest = () => bridge.sockets.at(-1)!;
+
+  it('sends {"op": "subscribe"} with the type, throttle and queue length once open', async () => {
+    const { client } = connect();
+    client.subscribe(TOPIC, TYPE, jest.fn(), { throttleRate: 66, queueLength: 1 });
+    expect(bridge.sent).toEqual([]); // not open yet
+    await tick();
+    expect(bridge.sent).toEqual([
+      expect.objectContaining({ op: 'subscribe', topic: TOPIC, type: TYPE, throttle_rate: 66, queue_length: 1 }),
+    ]);
+  });
+
+  it('leaves throttle and queue length out when not given (rosbridge defaults)', async () => {
+    const { client } = connect();
+    await tick();
+    client.subscribe(TOPIC, TYPE, jest.fn());
+    const sub = bridge.sent.at(-1)!;
+    expect(sub).toMatchObject({ op: 'subscribe', topic: TOPIC, type: TYPE });
+    expect(sub).not.toHaveProperty('throttle_rate');
+    expect(sub).not.toHaveProperty('queue_length');
+  });
+
+  it('passes each message on the topic to the handler, and ignores other topics', async () => {
+    const { client } = connect();
+    const handler = jest.fn();
+    client.subscribe(TOPIC, TYPE, handler);
+    await tick();
+    latest().receive({ op: 'publish', topic: TOPIC, msg: { format: 'jpeg', data: 'AAAA' } });
+    latest().receive({ op: 'publish', topic: '/other', msg: { data: 'BBBB' } });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith({ format: 'jpeg', data: 'AAAA' });
+  });
+
+  it('subscribes again after every reconnect', async () => {
+    const { client } = connect();
+    client.subscribe(TOPIC, TYPE, jest.fn());
+    await tick();
+    latest().drop();
+    await retry();
+    expect(bridge.sent.filter((m) => m.op === 'subscribe').map((m) => m.socket)).toEqual([0, 1]);
+  });
+
+  it('unsubscribe stops the messages and is not re-sent after a reconnect', async () => {
+    const { client } = connect();
+    const handler = jest.fn();
+    client.subscribe(TOPIC, TYPE, handler);
+    await tick();
+    client.unsubscribe(TOPIC);
+    expect(bridge.sent.at(-1)).toMatchObject({ op: 'unsubscribe', topic: TOPIC });
+    latest().receive({ op: 'publish', topic: TOPIC, msg: {} });
+    expect(handler).not.toHaveBeenCalled();
+
+    latest().drop();
+    await retry();
+    expect(bridge.sent.filter((m) => m.op === 'subscribe')).toHaveLength(1);
+  });
+
+  it('unsubscribing from a topic it never subscribed to sends nothing', async () => {
+    const { client } = connect();
+    await tick();
+    client.unsubscribe(TOPIC);
+    expect(bridge.sent).toEqual([]);
+  });
+});

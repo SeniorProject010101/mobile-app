@@ -59,3 +59,29 @@ export const STEERING_SEND_INTERVAL_MS = 100;
 
 // How often the app checks that the robot is reachable and its driver is running.
 export const STATUS_POLL_MS = 2000;
+
+// ---- Camera ----
+// The car's camera node publishes compressed frames (JPEG) as
+// sensor_msgs/msg/CompressedImage. The app subscribes to them through rosbridge
+// on a second WebSocket, so video never gets in the way of the drive commands.
+// camera_ros (Pi camera) publishes /camera/image_raw/compressed; v4l2_camera (USB
+// webcam) publishes /image_raw/compressed. To use another topic, start Expo with
+// EXPO_PUBLIC_CAMERA_TOPIC=/image_raw/compressed (read in useCameraFeed.ts).
+export const CAMERA_TOPIC = '/camera/image_raw/compressed';
+export const CAMERA_MSG_TYPE = 'sensor_msgs/msg/CompressedImage';
+
+// rosbridge sends at most one frame per CAMERA_THROTTLE_MS (about 15 frames a
+// second) and drops older frames rather than queueing them, so the picture is
+// always the newest one even on slow Wi-Fi.
+export const CAMERA_THROTTLE_MS = 66;
+export const CAMERA_QUEUE_LENGTH = 1;
+
+// No new frame for this long: the picture is shown as "signal lost".
+export const CAMERA_STALE_MS = 2000;
+
+// rosapi service that lists who publishes a topic. Tells "no camera node" apart
+// from "camera is starting up".
+export const PUBLISHERS_SERVICE = '/rosapi/publishers';
+
+// Shape of the video box until the first frame says otherwise (width / height).
+export const CAMERA_DEFAULT_ASPECT = 4 / 3;

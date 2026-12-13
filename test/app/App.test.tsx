@@ -286,3 +286,83 @@ describe('errors', () => {
     expect(screen.queryByText(/Robot error/)).not.toBeOnTheScreen();
   });
 });
+
+describe('camera', () => {
+  const sendFrame = (data: string) => act(async () => void fake.sendFrame({ format: 'jpeg', data }));
+  const decodeFrame = (data: string) =>
+    act(async () => {
+      const image = screen.getAllByTestId(/^camera-frame-/).find((i) => i.props.source.uri.endsWith(data))!;
+      fireEvent(image, 'load', { nativeEvent: { source: { width: 640, height: 480 } } });
+    });
+
+  it('shows the live camera panel above the controls', async () => {
+    await renderApp();
+    expect(screen.getByTestId('camera-view')).toBeOnTheScreen();
+    expect(screen.getByText(/^Waiting for video on /)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Turn video off' })).toBeOnTheScreen();
+  });
+
+  it('watches the camera on its own connection to the same robot address', async () => {
+    await renderApp();
+    expect(fake.driveSockets()).toHaveLength(1);
+    expect(fake.cameraSockets()).toHaveLength(1);
+    expect(fake.cameraSocket()!.url).toBe(DEFAULT_ROBOT_URL);
+    expect(fake.cameraSocket()).not.toBe(fake.socket());
+  });
+
+  it('drive commands never go out on the camera connection, even while video is streaming', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    for (let i = 0; i < 5; i++) {
+      await sendFrame(`frame${i}`);
+      await advance(DRIVE_HEARTBEAT_MS);
+    }
+    await finger.lift(1);
+    const camera = fake.sockets.indexOf(fake.cameraSocket()!);
+    expect(fake.sent.filter((m) => m.socket === camera && m.op === 'publish')).toEqual([]);
+    expect(fake.driveCommands()).toEqual([...Array(6).fill('forward'), 'stop']);
+  });
+
+  it('shows what the car sees while driving', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    await sendFrame('road');
+    await decodeFrame('road');
+    expect(screen.getByLabelText('Live camera view')).toHaveProp('source', { uri: 'data:image/jpeg;base64,road' });
+    expect(screen.getByText(/^LIVE/)).toBeOnTheScreen();
+    expect(screen.getByText('DRIVING FORWARD')).toBeOnTheScreen();
+    await finger.lift(1);
+  });
+
+  it('moves the video to a new robot address along with the controls', async () => {
+    await renderApp();
+    await fireEvent.changeText(urlInput(), '192.168.1.50');
+    await fireEvent(urlInput(), 'submitEditing');
+    await advance(10);
+    expect(fake.socket().url).toBe('ws://192.168.1.50:9090');
+    expect(fake.cameraSocket()!.url).toBe('ws://192.168.1.50:9090');
+    expect(fake.cameraSockets()[0].readyState).toBe(3); // the old one is closed
+  });
+
+  it('turning video off leaves the controls connected and working', async () => {
+    const finger = await renderApp();
+    await fireEvent.press(screen.getByRole('button', { name: 'Turn video off' }));
+    await advance(10);
+    expect(fake.cameraSocket()!.readyState).toBe(3);
+    expect(screen.getByText('Connected')).toBeOnTheScreen();
+
+    await finger.press(1, 'up');
+    await advance(DRIVE_HEARTBEAT_MS);
+    await finger.lift(1);
+    expect(fake.driveCommands()).toEqual(['forward', 'forward', 'stop']);
+  });
+
+  it('a camera problem does not show up as a robot error or affect the connection light', async () => {
+    fake.cameraRunning = false;
+    await renderApp();
+    await act(async () => fake.cameraSocket()!.receive({ op: 'status', level: 'error', msg: 'camera trouble' }));
+    expect(screen.getByText(/No camera is publishing/)).toBeOnTheScreen();
+    expect(screen.getByText('Connected')).toBeOnTheScreen();
+    expect(screen.queryByText(/Robot error/)).not.toBeOnTheScreen();
+  });
+});

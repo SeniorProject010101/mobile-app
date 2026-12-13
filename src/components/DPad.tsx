@@ -61,9 +61,11 @@ const BUTTONS: { target: Arrow; symbol: string; label: string; caption?: string 
 interface Props {
   /** Called whenever the set of held buttons changes. */
   onChange: (arrows: ArrowState) => void;
+  /** Size of one grid cell (the pad is 3 × 3 cells). Smaller on narrow screens. */
+  cell?: number;
 }
 
-export function DPad({ onChange }: Props) {
+export function DPad({ onChange, cell = CELL }: Props) {
   const [held, setHeld] = useState<ArrowState>(NO_ARROWS);
   const heldRef = useRef(NO_ARROWS);
   // Every finger on the pad, by touch id, in pad coordinates.
@@ -72,7 +74,7 @@ export function DPad({ onChange }: Props) {
   const origin = useRef({ x: 0, y: 0 });
 
   const publish = () => {
-    const next = arrowsAt(fingers.current.values());
+    const next = arrowsAt(fingers.current.values(), cell);
     if (sameArrows(next, heldRef.current)) return;
     heldRef.current = next;
     setHeld(next);
@@ -113,7 +115,7 @@ export function DPad({ onChange }: Props) {
   return (
     <View
       testID="dpad"
-      style={[styles.pad, Platform.OS === 'web' && webNoScroll]}
+      style={[styles.pad, { width: cell * 3, height: cell * 3 }, Platform.OS === 'web' && webNoScroll]}
       onStartShouldSetResponder={() => true}
       onMoveShouldSetResponder={() => true}
       onResponderTerminationRequest={() => false}
@@ -147,7 +149,8 @@ export function DPad({ onChange }: Props) {
             style={[
               styles.button,
               target === 'center' ? styles.center : styles[target],
-              { left: col * CELL + GAP, top: row * CELL + GAP },
+              { left: col * cell + GAP, top: row * cell + GAP, width: cell - GAP * 2, height: cell - GAP * 2 },
+              target === 'center' && { borderRadius: (cell - GAP * 2) / 2 },
               pressed && styles.pressed,
             ]}
           >
@@ -173,11 +176,9 @@ const GAP = 4;
 const webNoScroll = { touchAction: 'none' } as object;
 
 const styles = StyleSheet.create({
-  pad: { width: PAD_SIZE, height: PAD_SIZE, userSelect: 'none' },
+  pad: { userSelect: 'none' },
   button: {
     position: 'absolute',
-    width: CELL - GAP * 2,
-    height: CELL - GAP * 2,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
@@ -191,7 +192,7 @@ const styles = StyleSheet.create({
   down: { backgroundColor: '#ea580c' },
   left: { backgroundColor: '#2563eb' },
   right: { backgroundColor: '#2563eb' },
-  center: { backgroundColor: '#e5e7eb', borderRadius: (CELL - GAP * 2) / 2, elevation: 1 },
+  center: { backgroundColor: '#e5e7eb', elevation: 1 },
   pressed: { opacity: 0.7, transform: [{ scale: 0.92 }] },
   symbol: { fontSize: 32, color: '#fff', lineHeight: 36 },
   caption: { color: '#fff', fontWeight: '700', fontSize: 11, letterSpacing: 1 },

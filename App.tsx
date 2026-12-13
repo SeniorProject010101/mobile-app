@@ -1,10 +1,11 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { MAX_STEERING_ANGLE } from './src/api/config';
 import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
 import { isLoopbackUrl, normalizeRobotUrl } from './src/api/robotAddress';
-import { DPad } from './src/components/DPad';
+import { CameraView } from './src/components/CameraView';
+import { CELL, DPad } from './src/components/DPad';
 import { SteeringSlider } from './src/components/SteeringSlider';
 import { WheelIndicator } from './src/components/WheelIndicator';
 import { ConnectionState, useRobotController } from './src/hooks/useRobotController';
@@ -23,6 +24,24 @@ const DRIVE_LABEL: Record<DriveCommand, string> = {
   stop: 'STOPPED',
 };
 
+// Layout
+//   Portrait (phones):  header and address, camera, steering gauge, then the
+//                       wheel diagram beside the D-pad.
+//   Landscape / wide:   camera on the left, controls on the right, so the
+//                       video can be as big as possible while driving.
+const WIDE_MIN_WIDTH = 700;
+const PAD = 16;
+const MAX_CONTENT_WIDTH = 560;
+const CAR_COLUMN_WIDTH = 96;
+const DRIVE_ROW_GAP = 16;
+
+/** D-pad cell size: full size if the wheel diagram and pad fit side by side, else smaller. */
+export function dpadCellFor(screenWidth: number): number {
+  const content = Math.min(screenWidth - PAD * 2, MAX_CONTENT_WIDTH);
+  const room = content - CAR_COLUMN_WIDTH - DRIVE_ROW_GAP;
+  return Math.max(56, Math.min(CELL, Math.floor(room / 3)));
+}
+
 export default function App() {
   const [defaultUrl] = useState(getDefaultRobotUrl);
   const [robotUrl, setRobotUrl] = useState(defaultUrl);
@@ -32,20 +51,30 @@ export default function App() {
   // On a phone, "localhost" is the phone itself, so it can never reach the robot.
   const phoneLoopback = Platform.OS !== 'web' && isLoopbackUrl(robotUrl);
 
+  const { width, height } = useWindowDimensions();
+  const wide = width > height && width >= WIDE_MIN_WIDTH;
+  // Shrink the D-pad on narrow phones so the wheel diagram still fits beside it.
+  const cell = wide ? CELL : dpadCellFor(width);
+  // Portrait: leave room under the video for the controls. Wide: the video gets the full height.
+  const cameraMaxHeight = wide ? Math.max(200, height - 150) : Math.max(180, height * 0.36);
+
   const applyUrl = () => {
     const next = normalizeRobotUrl(urlDraft) || defaultUrl;
     setUrlDraft(next);
     setRobotUrl(next);
   };
 
-  return (
-    // Scrolling is locked while an arrow is held, so the page can't steal the touch.
-    <ScrollView contentContainerStyle={styles.container} scrollEnabled={!robot.active}>
-      <Text style={styles.title}>Robot Car Controller</Text>
+  // Portrait keeps everything in one centred column; wide lets the video fill its side.
+  const block = wide ? styles.fill : styles.block;
 
-      <View style={styles.connectionRow}>
-        <View style={[styles.dot, { backgroundColor: status.color }]} />
-        <Text style={styles.connectionText}>{status.text}</Text>
+  const header = (
+    <View style={block}>
+      <View style={styles.headerRow}>
+        <Text style={styles.title}>Robot Car Controller</Text>
+        <View style={styles.connectionPill}>
+          <View style={[styles.dot, { backgroundColor: status.color }]} />
+          <Text style={styles.connectionText}>{status.text}</Text>
+        </View>
       </View>
       <TextInput
         style={styles.urlInput}
@@ -65,23 +94,58 @@ export default function App() {
         </Text>
       )}
       {robot.lastError && <Text style={styles.error}>Robot error: {robot.lastError}</Text>}
+    </View>
+  );
 
-      <View style={styles.indicator}>
-        <WheelIndicator angle={robot.steeringAngle} drive={robot.drive} />
+  const camera = (
+    <View style={[block, styles.camera]}>
+      <CameraView url={robotUrl} maxHeight={cameraMaxHeight} />
+    </View>
+  );
+
+  const controls = (
+    <View style={[styles.block, styles.controls]}>
+      <SteeringSlider value={robot.steeringAngle} max={MAX_STEERING_ANGLE} />
+
+      <View style={styles.driveRow}>
+        <View style={styles.carColumn}>
+          <WheelIndicator angle={robot.steeringAngle} drive={robot.drive} />
+          <Text style={[styles.driveStatus, robot.driving && styles.driveStatusActive]}>
+            {DRIVE_LABEL[robot.drive]}
+          </Text>
+        </View>
+        <DPad onChange={robot.setArrows} cell={cell} />
       </View>
 
-      <View style={styles.section}>
-        <SteeringSlider value={robot.steeringAngle} max={MAX_STEERING_ANGLE} />
-      </View>
-
-      <Text style={[styles.driveStatus, robot.driving && styles.driveStatusActive]}>
-        {DRIVE_LABEL[robot.drive]}
-      </Text>
-
-      <DPad onChange={robot.setArrows} />
       <Text style={styles.hint}>
         Hold ▲ or ▼ to drive. Use a second finger on ◀ ▶ to steer, or hold Center to straighten.
       </Text>
+    </View>
+  );
+
+  return (
+    // Scrolling is locked while an arrow is held, so the page can't steal the touch.
+    <ScrollView
+      contentContainerStyle={[styles.container, wide && styles.containerWide]}
+      scrollEnabled={!robot.active}
+    >
+      {wide ? (
+        <View testID="wide-layout" style={styles.wideRow}>
+          <View testID="wide-video" style={styles.wideLeft}>
+            {header}
+            {camera}
+          </View>
+          <View testID="wide-controls" style={styles.wideRight}>
+            {controls}
+          </View>
+        </View>
+      ) : (
+        <>
+          {header}
+          {camera}
+          {controls}
+        </>
+      )}
 
       <StatusBar style="auto" />
     </ScrollView>
@@ -92,18 +156,35 @@ const styles = StyleSheet.create({
   container: {
     flexGrow: 1,
     alignItems: 'center',
-    padding: 24,
-    paddingTop: 56,
+    padding: PAD,
+    paddingTop: 52,
     backgroundColor: '#f9fafb',
   },
-  title: { fontSize: 26, fontWeight: 'bold', color: '#111827' },
-  connectionRow: { flexDirection: 'row', alignItems: 'center', marginTop: 12 },
+  containerWide: { paddingTop: 24 },
+  block: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
+  fill: { width: '100%' },
+  wideRow: { flexDirection: 'row', width: '100%', gap: 24, alignItems: 'center' },
+  wideLeft: { flex: 1, minWidth: 0 },
+  wideRight: { width: 380 },
+
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  title: { fontSize: 22, fontWeight: 'bold', color: '#111827' },
+  connectionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
   dot: { width: 10, height: 10, borderRadius: 5, marginRight: 6 },
-  connectionText: { color: '#374151' },
+  connectionText: { color: '#374151', fontSize: 13, flexShrink: 1 },
   urlInput: {
     marginTop: 8,
     width: '100%',
-    maxWidth: 420,
     borderWidth: 1,
     borderColor: '#d1d5db',
     borderRadius: 8,
@@ -112,11 +193,22 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     textAlign: 'center',
   },
-  error: { marginTop: 6, color: '#dc2626', fontSize: 12 },
-  warning: { marginTop: 6, maxWidth: 420, color: '#b45309', fontSize: 12, textAlign: 'center' },
-  indicator: { marginTop: 16, marginBottom: 8 },
-  section: { width: '100%', maxWidth: 420 },
-  driveStatus: { marginTop: 12, marginBottom: 8, fontWeight: '800', letterSpacing: 1, color: '#9ca3af' },
+  error: { marginTop: 6, color: '#dc2626', fontSize: 12, textAlign: 'center' },
+  warning: { marginTop: 6, color: '#b45309', fontSize: 12, textAlign: 'center' },
+
+  camera: { marginTop: 12 },
+
+  controls: { marginTop: 12, alignItems: 'center' },
+  driveRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: DRIVE_ROW_GAP, marginTop: 8 },
+  carColumn: { width: CAR_COLUMN_WIDTH, alignItems: 'center' },
+  driveStatus: {
+    marginTop: 12,
+    fontWeight: '800',
+    fontSize: 12,
+    letterSpacing: 1,
+    color: '#9ca3af',
+    textAlign: 'center',
+  },
   driveStatusActive: { color: '#111827' },
   hint: { marginTop: 8, color: '#6b7280', fontSize: 12, textAlign: 'center' },
 });

@@ -10,20 +10,25 @@ import type { Arrow } from '../../src/hooks/useRobotController';
 const PAD_PAGE_X = 30;
 const PAD_PAGE_Y = 500;
 
-/** The middle of each D-pad button, in pad coordinates. */
-export const SPOT: Record<Arrow | 'center' | 'corner' | 'offPad', { x: number; y: number }> = {
-  up: { x: CELL * 1.5, y: CELL * 0.5 },
-  left: { x: CELL * 0.5, y: CELL * 1.5 },
-  center: { x: CELL * 1.5, y: CELL * 1.5 },
-  right: { x: CELL * 2.5, y: CELL * 1.5 },
-  down: { x: CELL * 1.5, y: CELL * 2.5 },
-  corner: { x: CELL * 0.5, y: CELL * 0.5 },
-  offPad: { x: CELL * 5, y: -CELL },
-};
+/** The middle of each D-pad button, in pad coordinates, for a pad made of `cell`-sized cells. */
+export const spots = (cell = CELL): Record<Arrow | 'center' | 'corner' | 'offPad', { x: number; y: number }> => ({
+  up: { x: cell * 1.5, y: cell * 0.5 },
+  left: { x: cell * 0.5, y: cell * 1.5 },
+  center: { x: cell * 1.5, y: cell * 1.5 },
+  right: { x: cell * 2.5, y: cell * 1.5 },
+  down: { x: cell * 1.5, y: cell * 2.5 },
+  corner: { x: cell * 0.5, y: cell * 0.5 },
+  offPad: { x: cell * 5, y: -cell },
+});
+
+/** The middle of each button on a standard-size pad. */
+export const SPOT = spots();
 
 type Spot = keyof typeof SPOT;
 
-export function fingers() {
+/** Fingers on the D-pad. Pass `cell` if the pad was drawn smaller than standard. */
+export function fingers(cell = CELL) {
+  const SPOT = spots(cell);
   const pad = () => screen.getByTestId('dpad');
   const down = new Map<number, { x: number; y: number }>();
 

@@ -3,6 +3,8 @@
 A React Native app, built with [Expo](https://expo.dev) and TypeScript, for driving a
 rear-wheel-drive robot car. It has:
 
+- a **live camera feed** showing what the car sees, with a LIVE / frame-rate badge and a
+  button to turn video off (see "Camera" below)
 - a **D-pad** with four arrows you hold down:
   - **▲ / ▼** drive forward / backward while held, and stop on release
   - **◀ / ▶** turn the front wheels left / right at a steady rate while held (60°/s, up to 45°)
@@ -13,7 +15,12 @@ rear-wheel-drive robot car. It has:
 - a **steering gauge** (a slider you can't drag) showing where the wheels point
 - a robot address box and connection light
 - a **rosbridge** connection to the car (ROS 2 on a Raspberry Pi), plus a mock rosbridge
-  server for testing without hardware
+  server (with a simulated camera) for testing without hardware
+
+**Layout:** on a phone held upright, the video sits on top with the steering gauge, wheel
+diagram and D-pad below it. Turn the phone sideways (or use a wide browser window) and the
+video fills the left side with the controls on the right. On narrow phones the D-pad shrinks
+a little so the wheel diagram still fits beside it.
 
 ## Prerequisites
 
@@ -66,8 +73,10 @@ In a second terminal (venv activated), start the mock robot:
 npm run mock-robot     # mock rosbridge on port 9090; prints each command
 ```
 
-The app's connection light turns green. Hold the arrows and watch the mock's output.
-The mock is a stand-in for rosbridge *and* the car's driver node on the Pi.
+The app's connection light turns green and the video panel shows the mock's simulated
+camera: a road through a checkered field, seen from the car. Hold the arrows and the view
+moves and turns as the car would. The mock's terminal output prints each command.
+The mock is a stand-in for rosbridge, the car's driver node *and* the camera node on the Pi.
 
 **Robot address:** a rosbridge WebSocket address, `ws://<host>:9090`. The app picks a
 starting address automatically:
@@ -138,6 +147,48 @@ script `src/api/app.py` uses.
   away and opens a fresh one, so commands never pile up behind a dead link. A connection
   attempt that gets no answer at all is given up after 3 s and retried.
 
+### Camera
+
+The video comes through rosbridge too, on a **second WebSocket** to the same address, so a
+burst of video can never delay the drive commands or the driver checks.
+
+```
+Pi camera ──► camera node ──/camera/image_raw/compressed──► rosbridge_server ──WebSocket──► app
+```
+
+**On the Pi**, run a camera node that publishes `sensor_msgs/msg/CompressedImage` (JPEG). With
+the Raspberry Pi camera module:
+
+```bash
+sudo apt install ros-jazzy-camera-ros ros-jazzy-image-transport-plugins
+ros2 run camera_ros camera_node --ros-args -p width:=640 -p height:=480
+# publishes /camera/image_raw/compressed
+```
+
+or with a USB webcam: `sudo apt install ros-jazzy-v4l2-camera ros-jazzy-image-transport-plugins`,
+then `ros2 run v4l2_camera v4l2_camera_node`, which publishes `/image_raw/compressed`. For a
+topic other than `/camera/image_raw/compressed`, start Expo with
+`EXPO_PUBLIC_CAMERA_TOPIC=/image_raw/compressed npm start`. Keep the picture small
+(640 × 480 or less): every frame crosses the Wi-Fi.
+
+| What | Message |
+| --- | --- |
+| On connect | `{"op": "subscribe", "topic": "/camera/image_raw/compressed", "type": "sensor_msgs/msg/CompressedImage", "throttle_rate": 66, "queue_length": 1}` |
+| Every 2 s | `{"op": "call_service", "service": "/rosapi/publishers", "args": {"topic": "/camera/image_raw/compressed"}}` |
+| rosbridge sends | `{"op": "publish", "topic": "...", "msg": {"format": "jpeg", "data": "<base64 JPEG>", "header": {...}}}` |
+
+- **`throttle_rate: 66`** and **`queue_length: 1`**: rosbridge sends at most ~15 frames a second
+  and drops old frames instead of queueing them, so the picture never falls behind on slow Wi-Fi.
+- The app shows each frame as a `data:image/jpeg;base64,…` picture, so no video libraries are
+  needed (works in Expo Go and the browser). New frames load behind the visible one and swap in
+  once decoded, so there's no flicker; frames that arrive while one is still decoding are skipped.
+- **Badge:** `LIVE · N fps` while frames arrive; `WAITING` when connected but no frames yet;
+  `NO CAMERA` when `/rosapi/publishers` says nobody publishes the topic; `SIGNAL LOST` (over
+  the last picture) when frames stop for 2 s; `CONNECTING` when rosbridge can't be reached.
+- **Hide video** closes the camera connection (saves Wi-Fi and battery); the controls stay
+  connected. Video also stops while the app is in the background.
+- Like the drive link, a camera link that stops answering is thrown away and reconnected.
+
 **Rules the car driver node should follow:**
 
 - **Watchdog:** while ▲ or ▼ is held, the app re-sends the message every 100 ms. If no
@@ -160,7 +211,8 @@ script `src/api/app.py` uses.
 hotspot is the most reliable option for demos (campus Wi-Fi often blocks devices from reaching
 each other). rosbridge has no login by default, so anyone on that network can drive the car.
 
-Topic, message type, speed, timings, angle limit and the port live in `src/api/config.ts`.
+Topics, message types, speed, timings, angle limit, camera settings and the port live in
+`src/api/config.ts`.
 
 ## Why both `requirements.txt` and `package.json`?
 
@@ -173,21 +225,25 @@ virtual environment, so the whole toolchain stays contained in `.venv/`.
 
 | File | Purpose |
 | --- | --- |
-| `App.tsx` | Controller screen (address box, wheel diagram, steering gauge, D-pad) |
+| `App.tsx` | Controller screen: address box, camera, steering gauge, wheel diagram, D-pad; portrait and wide layouts |
+| `src/components/CameraView.tsx` | Live camera panel: flicker-free frame display, status badge, video on/off |
+| `src/hooks/useCameraFeed.ts` | Camera connection lifecycle, newest frame, frame rate, status (live / waiting / signal lost…) |
+| `src/api/camera.ts` | Camera link: subscribes to `CompressedImage` frames on its own connection, turns them into pictures, checks for a camera node |
 | `src/components/DPad.tsx` | Multi-touch D-pad: drive and steer arrows plus Center (works on web and phone, no extra libraries) |
 | `src/components/SteeringSlider.tsx` | Display-only steering gauge |
 | `src/components/WheelIndicator.tsx` | Top-down car sketch showing the wheel angle and drive direction |
 | `src/hooks/useRobotController.ts` | Held arrows → steering and drive commands, steering rate limit, drive heartbeat, connection check |
 | `src/api/robotApi.ts` | Robot link: app units → `TwistStamped` messages on `/cmd_vel`, car driver check, stop on disconnect |
-| `src/api/rosbridge.ts` | Small rosbridge client (WebSocket JSON): advertise, publish, service calls, auto-reconnect |
+| `src/api/rosbridge.ts` | Small rosbridge client (WebSocket JSON): advertise, publish, subscribe, service calls, auto-reconnect |
 | `src/api/config.ts` | Port, topic, message type, speed, angle limit, timings |
 | `src/api/robotAddress.ts` | Picks the starting robot address for web vs. phone; tidies typed addresses |
 | `src/api/defaultRobotUrl.ts` | Reads the device info that `robotAddress.ts` needs |
-| `robot-mock/server.js` | Mock rosbridge + car driver node for testing (`npm run mock-robot`) |
+| `robot-mock/server.js` | Mock rosbridge + car driver node + camera node for testing (`npm run mock-robot`) |
+| `robot-mock/camera.js` | The mock's simulated camera: draws the view from the car as PNG frames |
 | `test/` | Automated tests (`npm test`, `npm run test:build`). See `test/README.md` |
 | `jest.config.js` | Test runner settings |
 | `index.ts` | Registers `App` as the root component |
-| `app.json` | Expo app config (name, icons, etc.) |
+| `app.json` | Expo app config (name, icons, etc.). Orientation is `default`, so the app turns sideways for the wide layout |
 | `package.json` | JavaScript dependencies and run scripts |
 | `requirements.txt` | Python dependencies (`nodeenv`) |
 | `tsconfig.json` | TypeScript config |

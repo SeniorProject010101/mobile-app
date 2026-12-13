@@ -9,7 +9,8 @@
 //   after a few seconds and retried.
 // - reconnect() throws away a connection that looks open but has gone silent
 //   (e.g. Wi-Fi dropped without the socket noticing) and starts a fresh one.
-// - Topics passed to advertise() are re-advertised after every reconnect.
+// - Topics passed to advertise() are re-advertised after every reconnect, and
+//   topics passed to subscribe() are subscribed to again.
 // - Errors that rosbridge reports ({"op": "status", "level": "error"}) go to onError.
 
 import { CONNECT_TIMEOUT_MS, RECONNECT_MS } from './config';
@@ -29,6 +30,19 @@ export interface RosbridgeEvents {
 
 const OPEN = 1; // WebSocket.OPEN
 
+export interface SubscribeOptions {
+  /** rosbridge sends at most one message per this many ms (0 = every message). */
+  throttleRate?: number;
+  /** How many messages rosbridge may queue for this client; older ones are dropped. */
+  queueLength?: number;
+}
+
+interface Subscription {
+  type: string;
+  handler: (msg: any) => void;
+  options: SubscribeOptions;
+}
+
 interface PendingCall {
   resolve: (result: ServiceResult<any>) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -37,6 +51,7 @@ interface PendingCall {
 export class RosbridgeClient {
   private socket: WebSocket | null = null;
   private readonly advertised = new Map<string, string>(); // topic -> message type
+  private readonly subscriptions = new Map<string, Subscription>(); // topic -> handler
   private readonly pending = new Map<string, PendingCall>();
   private nextId = 1;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -60,6 +75,21 @@ export class RosbridgeClient {
   advertise(topic: string, type: string) {
     this.advertised.set(topic, type);
     if (this.isOpen) this.send({ op: 'advertise', topic, type });
+  }
+
+  /**
+   * Receives `type` messages on `topic`: handler is called with each message's
+   * content. Stays subscribed across reconnects until unsubscribe(). One handler per topic.
+   */
+  subscribe(topic: string, type: string, handler: (msg: any) => void, options: SubscribeOptions = {}) {
+    this.subscriptions.set(topic, { type, handler, options });
+    if (this.isOpen) this.sendSubscribe(topic);
+  }
+
+  /** Stops receiving messages on `topic`. */
+  unsubscribe(topic: string) {
+    if (!this.subscriptions.delete(topic)) return;
+    if (this.isOpen) this.send({ op: 'unsubscribe', id: `subscribe:${topic}`, topic });
   }
 
   /** Publishes a message. Returns false (and sends nothing) while disconnected. */
@@ -143,6 +173,7 @@ export class RosbridgeClient {
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null;
       for (const [topic, type] of this.advertised) this.send({ op: 'advertise', topic, type });
+      for (const topic of this.subscriptions.keys()) this.sendSubscribe(topic);
       this.events.onOpen?.();
     };
     socket.onmessage = (event) => {
@@ -166,6 +197,20 @@ export class RosbridgeClient {
     }, this.reconnectMs);
   }
 
+  private sendSubscribe(topic: string) {
+    const sub = this.subscriptions.get(topic);
+    if (!sub) return;
+    const { throttleRate, queueLength } = sub.options;
+    this.send({
+      op: 'subscribe',
+      id: `subscribe:${topic}`,
+      topic,
+      type: sub.type,
+      ...(throttleRate !== undefined && { throttle_rate: throttleRate }),
+      ...(queueLength !== undefined && { queue_length: queueLength }),
+    });
+  }
+
   private send(message: object) {
     this.socket?.send(JSON.stringify(message));
   }
@@ -177,7 +222,9 @@ export class RosbridgeClient {
     } catch {
       return; // not rosbridge JSON; ignore
     }
-    if (message?.op === 'service_response') {
+    if (message?.op === 'publish') {
+      this.subscriptions.get(message.topic)?.handler(message.msg);
+    } else if (message?.op === 'service_response') {
       const call = this.pending.get(message.id);
       if (!call) return;
       this.pending.delete(message.id);

@@ -8,15 +8,22 @@
 // What it supports (just what the app uses, and strict about it):
 //   advertise / unadvertise    - only geometry_msgs/msg/TwistStamped on /cmd_vel
 //   publish                    - on /cmd_vel, after advertising it
-//   call_service               - /rosapi/subscribers (who listens to a topic)
+//   subscribe / unsubscribe    - only sensor_msgs/msg/CompressedImage on the camera topic
+//   call_service               - /rosapi/subscribers and /rosapi/publishers (who listens
+//                                to / publishes a topic)
 // Anything else gets the same kind of {"op": "status", "level": "error"} reply rosbridge sends.
 //
 // The simulated driver node does what the real one on the Pi should:
 // sets the steering angle and speed, and stops the motor if no message arrives
 // within the watchdog window.
+//
+// The simulated camera node publishes frames (PNG) of a made-up scene seen from
+// the car, which moves as the car drives (see camera.js). It honours rosbridge's
+// throttle_rate, and only draws frames while someone is watching.
 
 const http = require('http');
 const { WebSocketServer } = require('ws');
+const { advancePose, renderFrame } = require('./camera');
 
 const DRIVE_TOPIC = '/cmd_vel';
 const DRIVE_MSG_TYPE = 'geometry_msgs/msg/TwistStamped';
@@ -24,6 +31,11 @@ const DRIVER_NODE = '/car_driver';
 const MAX_STEERING_ANGLE = 45; // degrees
 const TURN_RATE_AT_FULL_LOCK = 0.3; // twist.angular.z (rad/s) at full lock, like app.py
 const DEFAULT_WATCHDOG_MS = 500; // stop the motor if no drive message arrives within this window
+// Same as the app's default (src/api/config.ts). PNG frames from the mock; the real camera sends JPEG.
+const CAMERA_TOPIC = process.env.CAMERA_TOPIC || '/camera/image_raw/compressed';
+const CAMERA_MSG_TYPE = 'sensor_msgs/msg/CompressedImage';
+const CAMERA_NODE = '/camera';
+const DEFAULT_CAMERA = { fps: 15, width: 640, height: 480 };
 
 function defaultLog(msg) {
   console.log(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
@@ -44,22 +56,75 @@ function steeringDegrees(yawRate, speed) {
 
 const drivingFor = (speed) => (speed > 0 ? 'forward' : speed < 0 ? 'backward' : 'stop');
 
+/** Wheel angle (degrees, negative = left) and speed -> the car's yaw rate (rad/s, positive = left). */
+function yawRateFor(steeringAngle, speed) {
+  const wheelRate = (-steeringAngle / MAX_STEERING_ANGLE) * TURN_RATE_AT_FULL_LOCK;
+  return speed < 0 ? -wheelRate : wheelRate;
+}
+
 /**
  * Builds a mock rosbridge server (not yet listening). Returns a Node http.Server
  * with a `robot` property for tests:
  *   robot.state          - { steeringAngle (deg, negative = left), speed (m/s), driving }
+ *   robot.pose           - where the simulated car is: { x, y (m), heading (rad, positive = left) }.
+ *                          Moves while the camera is being watched.
  *   robot.driverRunning  - set false to simulate the car's driver node being down
+ *   robot.cameraRunning  - set false to simulate the camera node being down (no frames,
+ *                          and /rosapi/publishers lists nobody for the camera topic)
  *   robot.disconnectAll() - drop every client connection (like the Wi-Fi cutting out)
  *   robot.freezeClients() - current connections stay open but go silent: messages are
  *                           ignored and nothing is sent back (a dead link that never closes).
  *                           New connections work normally.
- * Options: watchdogMs (default 500), log (default prints to console).
+ * Options: watchdogMs (default 500), log (default prints to console),
+ * camera ({ fps, width, height }; default 15 fps, 640 × 480).
  */
-function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog } = {}) {
+function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog, camera = {} } = {}) {
   const state = { steeringAngle: 0, speed: 0, driving: 'stop' };
-  const robot = { state, driverRunning: true, disconnectAll: () => {}, freezeClients: () => {} };
+  const robot = {
+    state,
+    pose: { x: 0, y: 0, heading: 0 },
+    driverRunning: true,
+    cameraRunning: true,
+    disconnectAll: () => {},
+    freezeClients: () => {},
+  };
   const frozen = new WeakSet();
   let watchdog = null;
+
+  // ---- simulated camera node ----
+  const cam = { ...DEFAULT_CAMERA, ...camera };
+  const viewers = new Map(); // socket -> { send, throttleMs, lastSent }
+  let cameraTimer = null;
+  let lastTick = 0;
+
+  function cameraTick() {
+    const now = Date.now();
+    robot.pose = advancePose(robot.pose, state.speed, yawRateFor(state.steeringAngle, state.speed), (now - lastTick) / 1000);
+    lastTick = now;
+    if (!robot.cameraRunning) return;
+    const due = [...viewers.values()].filter((v) => now - v.lastSent >= v.throttleMs);
+    if (due.length === 0) return;
+    const msg = {
+      header: { stamp: { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 }, frame_id: 'camera' },
+      format: 'png',
+      data: renderFrame(robot.pose, cam.width, cam.height).toString('base64'),
+    };
+    const json = JSON.stringify({ op: 'publish', topic: CAMERA_TOPIC, msg });
+    for (const v of due) {
+      v.lastSent = now;
+      v.send(json);
+    }
+  }
+
+  function updateCamera() {
+    if (viewers.size > 0 && !cameraTimer) {
+      lastTick = Date.now();
+      cameraTimer = setInterval(cameraTick, Math.round(1000 / cam.fps));
+    } else if (viewers.size === 0 && cameraTimer) {
+      clearInterval(cameraTimer);
+      cameraTimer = null;
+    }
+  }
 
   // ---- simulated car driver node ----
   function driverReceive(msg) {
@@ -137,7 +202,33 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
           return;
         }
 
+        case 'subscribe': {
+          if (m.topic !== CAMERA_TOPIC) return error(`subscribe: the mock only publishes ${CAMERA_TOPIC}, not ${m.topic}`, m.id);
+          if (m.type !== undefined && m.type !== CAMERA_MSG_TYPE) {
+            return error(`subscribe: ${CAMERA_TOPIC} has type ${CAMERA_MSG_TYPE}, not ${m.type}`, m.id);
+          }
+          const throttleMs = isNumber(m.throttle_rate) && m.throttle_rate > 0 ? m.throttle_rate : 0;
+          const send = (json) => !frozen.has(socket) && socket.readyState === socket.OPEN && socket.send(json);
+          viewers.set(socket, { send, throttleMs, lastSent: 0 });
+          log(`camera: client subscribed (${viewers.size} watching)`);
+          return updateCamera();
+        }
+
+        case 'unsubscribe':
+          if (viewers.delete(socket)) log(`camera: client unsubscribed (${viewers.size} watching)`);
+          return updateCamera();
+
         case 'call_service': {
+          if (m.service === '/rosapi/publishers') {
+            const publishing = robot.cameraRunning && m.args?.topic === CAMERA_TOPIC;
+            return reply({
+              op: 'service_response',
+              id: m.id,
+              service: m.service,
+              values: { publishers: publishing ? [CAMERA_NODE] : [] },
+              result: true,
+            });
+          }
           if (m.service === '/rosapi/subscribers') {
             const listening = robot.driverRunning && m.args?.topic === DRIVE_TOPIC;
             return reply({
@@ -157,7 +248,11 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
       }
     });
 
-    socket.on('close', () => log(`client disconnected (${who})`));
+    socket.on('close', () => {
+      viewers.delete(socket);
+      updateCamera();
+      log(`client disconnected (${who})`);
+    });
   });
 
   robot.freezeClients = () => {
@@ -169,6 +264,8 @@ function createRobotServer({ watchdogMs = DEFAULT_WATCHDOG_MS, log = defaultLog 
   };
   server.on('close', () => {
     clearTimeout(watchdog);
+    viewers.clear();
+    updateCamera();
     robot.disconnectAll();
     wss.close();
   });
@@ -184,7 +281,16 @@ function lanAddresses() {
     .map((a) => a.address);
 }
 
-module.exports = { createRobotServer, lanAddresses, MAX_STEERING_ANGLE, TURN_RATE_AT_FULL_LOCK, DRIVE_TOPIC, DRIVE_MSG_TYPE };
+module.exports = {
+  createRobotServer,
+  lanAddresses,
+  MAX_STEERING_ANGLE,
+  TURN_RATE_AT_FULL_LOCK,
+  DRIVE_TOPIC,
+  DRIVE_MSG_TYPE,
+  CAMERA_TOPIC,
+  CAMERA_MSG_TYPE,
+};
 
 if (require.main === module) {
   const PORT = process.env.PORT ? Number(process.env.PORT) : 9090; // PORT=0 picks any free port
@@ -195,6 +301,7 @@ if (require.main === module) {
     defaultLog(`Mock rosbridge listening on port ${port}`);
     defaultLog(`  This computer:            ws://localhost:${port}`);
     for (const ip of lanAddresses()) defaultLog(`  Phones on the same Wi-Fi: ws://${ip}:${port}`);
-    defaultLog(`Topic: ${DRIVE_TOPIC} [${DRIVE_MSG_TYPE}]. Service: /rosapi/subscribers`);
+    defaultLog(`Topic: ${DRIVE_TOPIC} [${DRIVE_MSG_TYPE}]. Services: /rosapi/subscribers, /rosapi/publishers`);
+    defaultLog(`Camera: ${CAMERA_TOPIC} [${CAMERA_MSG_TYPE}], up to ${DEFAULT_CAMERA.fps} fps`);
   });
 }
