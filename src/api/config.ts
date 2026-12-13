@@ -29,6 +29,9 @@ export const DRIVE_SPEED_MPS = 0.5;
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;
 
+// The Pi clamps the servo offset to MAX_TURN before applying the saved center.
+export const MAX_SERVO_OFFSET = 35;
+
 // rosapi service (started with rosbridge) that lists who subscribes to a topic.
 // The app uses it to check that the car's driver node is running.
 export const SUBSCRIBERS_SERVICE = '/rosapi/subscribers';

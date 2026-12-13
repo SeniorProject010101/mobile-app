@@ -135,6 +135,43 @@ describe('robot address', () => {
   });
 });
 
+describe('steering calibration', () => {
+  const save = () => screen.getByRole('button', { name: 'Set as Center' });
+
+  it('saves a stopped adjustment and rebases only after the Pi acknowledges it', async () => {
+    const finger = await renderApp();
+    await finger.press(1, 'up');
+    expect(save()).toBeDisabled();
+    await finger.lift(1);
+    await fireEvent.press(screen.getByLabelText('Adjust right one degree'));
+    await advance(300);
+    fake.silent = true;
+    await fireEvent.press(save());
+    const call = fake.sent.at(-1)!;
+    expect(call).toMatchObject({ op: 'call_service', service: '/driver/set_center', args: {} });
+    expect(gauge()).toHaveAccessibilityValue({ now: 1 });
+    expect(screen.getByText('Saving…')).toBeOnTheScreen();
+    const count = fake.commands().length;
+    await act(async () => fake.socket().receive({
+      op: 'service_response', id: call.id, result: true,
+      values: { success: true, message: 'Center saved on Pi' },
+    }));
+    expect(gauge()).toHaveAccessibilityValue({ now: 0 });
+    expect(screen.getByText('Center saved on Pi')).toBeOnTheScreen();
+    expect(fake.commands()).toHaveLength(count);
+  });
+
+  it('keeps the angle when the service is unavailable', async () => {
+    await renderApp();
+    await fireEvent.press(screen.getByLabelText('Adjust left one degree'));
+    await advance(300);
+    await fireEvent.press(save());
+    await advance(10);
+    expect(gauge()).toHaveAccessibilityValue({ now: -1 });
+    expect(screen.getByText(/Center unconfirmed/)).toBeOnTheScreen();
+  });
+});
+
 describe('steering', () => {
   it('holding ◀ turns the wheels left at a steady rate; the slider, diagram and robot follow', async () => {
     const finger = await renderApp();

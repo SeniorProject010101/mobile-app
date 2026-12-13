@@ -90,6 +90,16 @@ export class RobotLink {
     return { ok: true, data: null };
   }
 
+  /** Save the stopped driver's current servo target, without moving it. */
+  async saveCenter(): Promise<ApiResult<string>> {
+    const result = await this.bridge.callService<{ success: boolean; message: string }>(
+      '/driver/set_center', {}, 4000,
+    );
+    if (!result.ok) return { ok: false, error: `Center unconfirmed. ${result.error}` };
+    if (!result.data?.success) return { ok: false, error: result.data?.message || 'Center was not saved' };
+    return { ok: true, data: result.data.message };
+  }
+
   /** Is rosbridge reachable, and is the car's driver node subscribed to the drive topic? */
   async checkStatus(): Promise<RobotStatus> {
     if (!this.bridge.isOpen) return 'disconnected';

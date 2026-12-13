@@ -187,3 +187,15 @@ virtual environment, so the whole toolchain stays contained in `.venv/`.
 | `package.json` | JavaScript dependencies and run scripts |
 | `requirements.txt` | Python dependencies (`nodeenv`) |
 | `tsconfig.json` | TypeScript config |
+
+## Steering calibration
+
+Wait for **Connected**, stop driving and use the 1° buttons below the D-pad
+to align the front wheels by eye. Release all controls and tap **Set as Center**.
+The gauge resets to 0° after the Pi confirms the save. The Pi remembers it
+on startup. No rebuild is needed for later adjustments.
+
+The offset is a command, not a sensor reading. The driver limits it to ±35°
+even when the D-pad gauge requests up to ±45°. If the app shows an unconfirmed
+save, verify the alignment before driving and make sure the Pi runs the driver
+version with the `/driver/set_center` service.

@@ -54,6 +54,10 @@ export function useRobotController(robotUrl: string) {
   const [lastError, setLastError] = useState<string | null>(null);
   const [arrows, setArrows] = useState<ArrowState>(NO_ARROWS);
 
+  const saving = useRef(false);
+  const [savingCenter, setSavingCenter] = useState(false);
+  const [centerMessage, setCenterMessage] = useState<string | null>(null);
+
   // ---- Connection (one rosbridge link per robot address) ----
   const driveRef = useRef<DriveCommand>('stop');
   const ready = useRef(false);
@@ -63,6 +67,9 @@ export function useRobotController(robotUrl: string) {
     let cancelled = false;
     ready.current = false;
     setArrows(NO_ARROWS);
+    saving.current = false;
+    setSavingCenter(false);
+    setCenterMessage(null);
     setConnection('checking');
     setLastError(null);
     const check = async () => {
@@ -130,6 +137,8 @@ export function useRobotController(robotUrl: string) {
 
   const setSteeringAngle = useCallback(
     (angle: number) => {
+      if (saving.current) return;
+      setCenterMessage(null);
       const clamped = clampAngle(angle);
       if (clamped === latestAngle.current) return;
       latestAngle.current = clamped;
@@ -165,6 +174,32 @@ export function useRobotController(robotUrl: string) {
   driveRef.current = drive;
   const stopAll = useCallback(() => setArrows(NO_ARROWS), []);
 
+  const active = Object.values(arrows).some(Boolean);
+  const canCalibrate = connection === 'connected' && !active && !savingCenter;
+  const saveCenter = async () => {
+    const link = linkRef.current;
+    if (!canCalibrate || !link || !ready.current || saving.current) return;
+    if (pendingSteer.current || Date.now() - lastSteerSent.current < 200) {
+      setCenterMessage('Let the wheels settle, then tap again.');
+      return;
+    }
+    saving.current = true;
+    setSavingCenter(true);
+    setCenterMessage(null);
+    const result = await link.saveCenter();
+    if (linkRef.current !== link) return;
+    saving.current = false;
+    setSavingCenter(false);
+    if (!result.ok) {
+      setCenterMessage(result.error);
+      return;
+    }
+    // The driver already holds this position. Rebase the display without sending another turn.
+    latestAngle.current = 0;
+    setSteeringAngleState(0);
+    setCenterMessage(result.data);
+  };
+
   // While driving, re-send the command now and then as a heartbeat.
   // When driving ends, changes direction, or the screen unmounts, send "stop".
   useEffect(() => {
@@ -192,13 +227,19 @@ export function useRobotController(robotUrl: string) {
     steeringAngle,
     setSteeringAngle,
     arrows,
-    setArrows,
+    setArrows: (next: ArrowState) => {
+      if (!saving.current) setArrows(next);
+    },
+    saveCenter,
+    savingCenter,
+    centerMessage,
+    canCalibrate,
     drive,
     driving: drive !== 'stop',
     steer,
     turning,
     /** True while any button is held. */
-    active: Object.values(arrows).some(Boolean),
+    active,
     stopAll,
     connection,
     lastError,

@@ -1,7 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { MAX_STEERING_ANGLE } from './src/api/config';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { MAX_SERVO_OFFSET, MAX_STEERING_ANGLE } from './src/api/config';
 import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
 import { hostFromHostUri, isLoopbackUrl, normalizeRobotUrl } from './src/api/robotAddress';
 import { CameraView } from './src/components/CameraView';
@@ -107,6 +107,7 @@ export default function App() {
     </View>
   );
 
+  const calibrationAngle = Math.max(-MAX_SERVO_OFFSET, Math.min(MAX_SERVO_OFFSET, robot.steeringAngle));
   const controls = (
     <View style={[styles.block, styles.controls]}>
       <SteeringSlider value={robot.steeringAngle} max={MAX_STEERING_ANGLE} />
@@ -118,12 +119,44 @@ export default function App() {
             {DRIVE_LABEL[robot.drive]}
           </Text>
         </View>
-        <DPad onChange={robot.setArrows} cell={cell} />
+        <View pointerEvents={robot.savingCenter ? 'none' : 'auto'}>
+          <DPad onChange={robot.setArrows} cell={cell} />
+        </View>
       </View>
 
       <Text style={styles.hint}>
         Hold ▲ or ▼ to drive. Use a second finger on ◀ ▶ to steer, or hold Center to straighten.
       </Text>
+
+      <View style={styles.calibration}>
+        <Text style={styles.calibrationTitle}>Steering calibration</Text>
+        <Text style={styles.hint}>Stop and align the wheels straight. Save this position as 0°.</Text>
+        <View style={styles.calibrationRow}>
+          {([-1, 1] as const).map(step => (
+            <Pressable
+              key={step}
+              accessibilityRole="button"
+              accessibilityLabel={step < 0 ? 'Adjust left one degree' : 'Adjust right one degree'}
+              disabled={!robot.canCalibrate || calibrationAngle * step >= MAX_SERVO_OFFSET}
+              style={styles.adjust}
+              onPress={() => robot.setSteeringAngle(calibrationAngle + step)}
+            >
+              <Text style={styles.calibrationTitle}>{step < 0 ? '◀ 1°' : '1° ▶'}</Text>
+            </Pressable>
+          ))}
+          <Pressable
+            accessibilityRole="button"
+            disabled={!robot.canCalibrate}
+            onPress={() => { void robot.saveCenter(); }}
+            style={[styles.saveCenter, !robot.canCalibrate && styles.disabled]}
+          >
+            <Text style={styles.saveLabel}>{robot.savingCenter ? 'Saving…' : 'Set as Center'}</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.hint} accessibilityLiveRegion="polite">
+          {robot.centerMessage ?? `Commanded offset ${calibrationAngle > 0 ? '+' : ''}${calibrationAngle}°`}
+        </Text>
+      </View>
     </View>
   );
 
@@ -202,6 +235,13 @@ const styles = StyleSheet.create({
 
   camera: { marginTop: 12 },
 
+  calibration: { marginTop: 16, borderTopWidth: 1, borderColor: '#d1d5db', paddingTop: 12, alignItems: 'center' },
+  calibrationTitle: { fontSize: 14, fontWeight: '600', color: '#1f2937' },
+  calibrationRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 },
+  adjust: { padding: 13, borderRadius: 8, backgroundColor: '#e5e7eb' },
+  saveCenter: { padding: 13, borderRadius: 8, backgroundColor: '#1d4ed8' },
+  saveLabel: { color: 'white', fontWeight: '600' },
+  disabled: { opacity: 0.45 },
   controls: { marginTop: 12, alignItems: 'center' },
   driveRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: DRIVE_ROW_GAP, marginTop: 8 },
   carColumn: { width: CAR_COLUMN_WIDTH, alignItems: 'center' },
