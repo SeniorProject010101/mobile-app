@@ -9,7 +9,7 @@
 
 import { ReactNode, useEffect, useReducer, useRef, useState } from 'react';
 import { Image, ImageLoadEvent, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
-import { PiCamera } from './PiCamera';
+import { usePiCamera } from '../hooks/usePiCamera';
 import { CAMERA_DEFAULT_ASPECT } from '../api/config';
 import { CameraStatus, useCameraFeed } from '../hooks/useCameraFeed';
 
@@ -132,16 +132,19 @@ function message(status: CameraStatus, topic: string): string | null {
 interface Props {
   /** The robot's rosbridge address (the same one the controls use). */
   url: string;
-  cameraPage?: string;
+  streamUrl?: string;
   /** The panel is never taller than this. */
   maxHeight?: number;
   /** Extra things drawn on top of the video, e.g. a heads-up display. */
   children?: ReactNode;
 }
 
-export function CameraView({ url, cameraPage, maxHeight, children }: Props) {
+export function CameraView({ url, streamUrl, maxHeight, children }: Props) {
   const [enabled, setEnabled] = useState(true);
-  const { frame, status, fps, topic } = useCameraFeed(url, enabled && !cameraPage);
+  const ros = useCameraFeed(url, enabled && !streamUrl);
+  const pi = usePiCamera(enabled ? streamUrl : undefined);
+  const frame = streamUrl ? pi.frame : ros.frame;
+  const status = enabled && streamUrl ? (frame ? 'live' : 'connecting') : ros.status;
   const [aspect, setAspect] = useState(CAMERA_DEFAULT_ASPECT);
   const [width, setWidth] = useState(0);
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
@@ -153,19 +156,14 @@ export function CameraView({ url, cameraPage, maxHeight, children }: Props) {
     size = { width: w, height: w / aspect };
   }
 
-  const showPi = enabled && !!cameraPage;
-  const badge = showPi ? { text: 'PI CAMERA', color: '#93c5fd' } : BADGE[status];
-  const note = showPi ? null : message(status, topic);
+  const badge = BADGE[status];
+  const note = enabled && streamUrl && pi.error ? pi.error : message(status, ros.topic);
   const showingFrame = frame !== null && status !== 'off';
 
   return (
     <View testID="camera-area" style={styles.wrapper} onLayout={onLayout}>
       <View testID="camera-view" style={[styles.panel, size]}>
-        {showPi ? (
-          <PiCamera page={cameraPage} />
-        ) : (
-          <FrameView uri={showingFrame ? frame : null} onAspect={setAspect} />
-        )}
+        <FrameView uri={showingFrame ? frame : null} onAspect={setAspect} />
 
         {note && (
           <View style={[styles.messageBox, showingFrame && styles.messageOverFrame]} pointerEvents="none">
@@ -180,7 +178,7 @@ export function CameraView({ url, cameraPage, maxHeight, children }: Props) {
               <View style={[styles.badgeDot, { backgroundColor: badge.color }]} />
               <Text style={styles.badgeText}>
                 {badge.text}
-                {status === 'live' && fps > 0 ? ` · ${fps} fps` : ''}
+                {status === 'live' && ros.fps > 0 ? ` · ${ros.fps} fps` : ''}
               </Text>
             </View>
             <Pressable

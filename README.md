@@ -83,7 +83,7 @@ Phone app ──WebSocket ws://<pi-ip>:9090──► rosbridge_server ──/cmd
 ### Camera
 
 On iOS and Android the panel shows the MJPEG feed from [the Pi camera page](http://10.28.21.111:8000/index.html).
-It loads `stream.mjpg` relative to that page, using the host in the robot address box.
+Expo reads `http://<robot-host>:8000/stream.mjpg` directly and displays the JPEG frames in the native camera panel.
 Keep the Picamera2 server running on port 8000. Hiding video or backgrounding the app closes the stream.
 
 #### ROS camera mode

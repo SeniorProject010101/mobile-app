@@ -100,10 +100,10 @@ export default function App() {
   const host = hostFromHostUri(robotUrl);
   const usePiCamera = Platform.OS !== 'web' && process.env.EXPO_PUBLIC_ROBOT_URL !== 'mock'
     && !process.env.EXPO_PUBLIC_CAMERA_TOPIC;
-  const cameraPage = usePiCamera && host ? `http://${host}:8000/index.html` : undefined;
+  const streamUrl = usePiCamera && host ? `http://${host}:8000/stream.mjpg` : undefined;
   const camera = (
     <View style={[block, styles.camera]}>
-      <CameraView url={robotUrl} cameraPage={cameraPage} maxHeight={cameraMaxHeight} />
+      <CameraView url={robotUrl} streamUrl={streamUrl} maxHeight={cameraMaxHeight} />
     </View>
   );
 
