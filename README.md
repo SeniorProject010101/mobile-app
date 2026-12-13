@@ -3,7 +3,7 @@
 A React Native app, built with [Expo](https://expo.dev) and TypeScript, for driving a
 rear-wheel-drive robot car. It has:
 
-- a **live camera feed** showing what the car sees, with a LIVE / frame-rate badge and a
+- a **live camera feed** showing what the car sees, with a
   button to turn video off (see "Camera" below)
 - a **D-pad** with four arrows you hold down:
   - **▲ / ▼** drive forward / backward while held, and stop on release
@@ -28,7 +28,7 @@ a little so the wheel diagram still fits beside it.
 2. On the computer with Node.js LTS installed, run `npm ci` once in this folder and then `npm start`.
 3. Connect the phone to the same trusted Wi-Fi, open the QR code in Expo Go and allow local network access.
 4. The phone starts at `ws://10.28.21.111:9090` from connect.sh. If the Pi prints a different Wi-Fi address, type its IP in the address box and submit. To keep a different address, set `EXPO_PUBLIC_ROBOT_URL=ws://192.168.1.50:9090` in .env.local with your Pi's IP and restart Expo.
-5. Wait for **Connected**. Hold ▲ or ▼ to drive and release to stop. After a disconnect, lift your fingers and press again. Video requires a separate camera node.
+5. Wait for **Connected**. Hold ▲ or ▼ to drive and release to stop. After a disconnect, lift your fingers and press again. Video uses the Pi’s Picamera2 server on port 8000.
 
 ### Testing without the robot
 
@@ -82,7 +82,14 @@ Phone app ──WebSocket ws://<pi-ip>:9090──► rosbridge_server ──/cmd
 
 ### Camera
 
-The video comes through rosbridge too, on a **second WebSocket** to the same address, so a
+On iOS and Android the panel shows the MJPEG feed from [the Pi camera page](http://10.28.21.111:8000/index.html).
+It loads `stream.mjpg` relative to that page, using the host in the robot address box.
+Keep the Picamera2 server running on port 8000. Hiding video or backgrounding the app closes the stream.
+
+#### ROS camera mode
+
+Web, mock mode and phones with `EXPO_PUBLIC_CAMERA_TOPIC` set use the ROS camera.
+The video comes through rosbridge, on a **second WebSocket** to the same address, so a
 burst of video can never delay the drive commands or the driver checks.
 
 ```

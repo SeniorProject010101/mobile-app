@@ -287,7 +287,9 @@ describe('errors', () => {
   });
 });
 
-describe('camera', () => {
+describe('ROS camera', () => {
+  beforeEach(() => { process.env.EXPO_PUBLIC_CAMERA_TOPIC = '/camera/image_raw/compressed'; });
+  afterEach(() => { delete process.env.EXPO_PUBLIC_CAMERA_TOPIC; });
   const sendFrame = (data: string) => act(async () => void fake.sendFrame({ format: 'jpeg', data }));
   const decodeFrame = (data: string) =>
     act(async () => {

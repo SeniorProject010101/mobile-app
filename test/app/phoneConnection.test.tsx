@@ -8,6 +8,7 @@ import App from '../../App';
 import { installFakeBridge } from '../helpers/fakeBridge';
 import { fingers } from '../helpers/fingers';
 
+
 // Expo's real Constants object is read-only, so swap in an editable one.
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: null, expoGoConfig: null } }));
 const deviceInfo = Constants as unknown as { expoConfig: { hostUri?: string } | null; expoGoConfig: { debuggerHost?: string } | null };
@@ -42,7 +43,16 @@ describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
     delete process.env.EXPO_PUBLIC_ROBOT_URL;
     const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
     expect(fake.driveSockets()[0].url).toBe('ws://10.28.21.111:9090');
-    expect(fake.cameraSockets()[0].url).toBe('ws://10.28.21.111:9090');
+    expect(fake.cameraSockets()).toHaveLength(0);
+    expect(screen.getByTestId('pi-camera').props.source).toMatchObject({
+      baseUrl: 'http://10.28.21.111:8000/index.html',
+      html: expect.stringContaining('stream.mjpg'),
+    });
+    await fireEvent.press(screen.getByLabelText('Turn video off'));
+    expect(screen.queryByTestId('pi-camera')).toBeNull();
+    expect(fake.driveSockets()[0].readyState).toBe(1);
+    await fireEvent.press(screen.getByLabelText('Turn video on'));
+    expect(screen.getByTestId('pi-camera')).toBeOnTheScreen();
   });
 
   it("connects to the mock robot on the computer, not to the phone's own localhost", async () => {

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { MAX_STEERING_ANGLE } from './src/api/config';
 import { getDefaultRobotUrl } from './src/api/defaultRobotUrl';
-import { isLoopbackUrl, normalizeRobotUrl } from './src/api/robotAddress';
+import { hostFromHostUri, isLoopbackUrl, normalizeRobotUrl } from './src/api/robotAddress';
 import { CameraView } from './src/components/CameraView';
 import { CELL, DPad } from './src/components/DPad';
 import { SteeringSlider } from './src/components/SteeringSlider';
@@ -97,9 +97,13 @@ export default function App() {
     </View>
   );
 
+  const host = hostFromHostUri(robotUrl);
+  const usePiCamera = Platform.OS !== 'web' && process.env.EXPO_PUBLIC_ROBOT_URL !== 'mock'
+    && !process.env.EXPO_PUBLIC_CAMERA_TOPIC;
+  const cameraPage = usePiCamera && host ? `http://${host}:8000/index.html` : undefined;
   const camera = (
     <View style={[block, styles.camera]}>
-      <CameraView url={robotUrl} maxHeight={cameraMaxHeight} />
+      <CameraView url={robotUrl} cameraPage={cameraPage} maxHeight={cameraMaxHeight} />
     </View>
   );
 
