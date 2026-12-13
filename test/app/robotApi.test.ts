@@ -171,7 +171,7 @@ describe('checkStatus', () => {
     const link = await connected();
     const status = link.checkStatus();
     bridge.socket().receive({ op: 'service_response', id: bridge.statusChecks()[0].id, values: 'Service /rosapi/subscribers does not exist', result: false });
-    expect(await status).toBe('connected');
+    expect(await status).toBe('no-driver');
     expect(bridge.sockets).toHaveLength(1);
   });
 });

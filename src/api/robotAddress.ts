@@ -1,13 +1,5 @@
-// Works out which robot address the app should start with.
-//
-// "localhost" means "this device". That's right for the web app on the
-// computer running the mock robot, but on a phone it points at the phone
-// itself. When the app is loaded from a computer (Expo Go), that computer's
-// network address is known, so the phone defaults to the mock robot there.
-//
-// Addresses are rosbridge WebSocket URLs: ws://<host>:9090.
-//
-// Pure functions only (no React Native imports) so they can be tested anywhere.
+// Native apps target the Pi from connect.sh. Set EXPO_PUBLIC_ROBOT_URL=mock
+// to use the computer serving Expo, or enter a different address in the app.
 
 import { ROBOT_PORT } from './config';
 
@@ -67,13 +59,16 @@ export function normalizeRobotUrl(input: string, port = ROBOT_PORT): string {
 }
 
 export function defaultRobotUrl({ envUrl, platform, hostUri, webHostname, port = ROBOT_PORT }: AddressInputs): string {
-  if (envUrl && envUrl.trim()) return normalizeRobotUrl(envUrl, port);
+  const target = envUrl?.trim();
+  if (target && target !== 'mock') return normalizeRobotUrl(target, port);
 
   const fallback = `ws://localhost:${port}`;
 
   if (platform === 'web') {
     return webHostname ? `ws://${webHostname}:${port}` : fallback;
   }
+
+  if (target !== 'mock') return `ws://10.28.21.111:${port}`;
 
   const devHost = hostFromHostUri(hostUri);
   if (devHost && !TUNNEL.test(devHost) && !LOOPBACK.test(devHost)) {

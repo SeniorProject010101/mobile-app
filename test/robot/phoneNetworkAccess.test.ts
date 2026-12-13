@@ -61,7 +61,7 @@ describeIfOnNetwork(`phone on the same Wi-Fi (this computer is ${lanIp})`, () =>
 
   it('the address the phone app picks reaches the mock robot', async () => {
     // What Expo Go reports when the phone loads the app from this computer.
-    const phoneUrl = defaultRobotUrl({ platform: 'ios', hostUri: `${lanIp}:8081`, port: robot.port });
+    const phoneUrl = defaultRobotUrl({ platform: 'ios', envUrl: 'mock', hostUri: `${lanIp}:8081`, port: robot.port });
     expect(phoneUrl).toBe(`ws://${lanIp}:${robot.port}`);
 
     const link = await connect(phoneUrl);

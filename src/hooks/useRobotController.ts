@@ -55,15 +55,23 @@ export function useRobotController(robotUrl: string) {
   const [arrows, setArrows] = useState<ArrowState>(NO_ARROWS);
 
   // ---- Connection (one rosbridge link per robot address) ----
+  const driveRef = useRef<DriveCommand>('stop');
+  const ready = useRef(false);
   const linkRef = useRef<RobotLink | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    ready.current = false;
+    setArrows(NO_ARROWS);
     setConnection('checking');
     setLastError(null);
     const check = async () => {
       const status = await link.checkStatus();
-      if (!cancelled) setConnection(status);
+      if (cancelled) return;
+      const connected = status === 'connected';
+      if (ready.current !== connected) setArrows(NO_ARROWS);
+      ready.current = connected;
+      setConnection(status);
     };
     const link = new RobotLink(robotUrl, {
       onOpen: () => {
@@ -72,7 +80,11 @@ export function useRobotController(robotUrl: string) {
         check();
       },
       onClose: () => {
-        if (!cancelled) setConnection('disconnected');
+        if (cancelled) return;
+        driveRef.current = 'stop';
+        ready.current = false;
+        setArrows(NO_ARROWS);
+        setConnection('disconnected');
       },
       onError: (message) => {
         if (!cancelled) setLastError(message);
@@ -100,6 +112,7 @@ export function useRobotController(robotUrl: string) {
   const send = useCallback(
     (drive: DriveCommand) => {
       const link = linkRef.current;
+      if (!ready.current && link?.isOpen && drive !== 'stop') return;
       if (link) report(link.sendCommand(latestAngle.current, drive));
     },
     [report],
@@ -108,7 +121,6 @@ export function useRobotController(robotUrl: string) {
   // ---- Steering (rate-limited, always sends the final value) ----
   const lastSteerSent = useRef(0);
   const pendingSteer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const driveRef = useRef<DriveCommand>('stop');
 
   const flushSteering = useCallback(() => {
     pendingSteer.current = null;
@@ -158,7 +170,7 @@ export function useRobotController(robotUrl: string) {
   useEffect(() => {
     if (drive === 'stop') return;
     send(drive);
-    const id = setInterval(() => send(drive), DRIVE_HEARTBEAT_MS);
+    const id = setInterval(() => send(driveRef.current), DRIVE_HEARTBEAT_MS);
     return () => {
       clearInterval(id);
       send('stop');

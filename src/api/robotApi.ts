@@ -98,10 +98,13 @@ export class RobotLink {
       { topic: DRIVE_TOPIC },
       REQUEST_TIMEOUT_MS,
     );
-    if (result.ok) return result.data?.subscribers?.length ? 'connected' : 'no-driver';
+    if (result.ok) {
+      const listening = result.data?.subscribers?.some((name) => name === '/driver' || name === '/car_driver');
+      return listening ? 'connected' : 'no-driver';
+    }
     // rosbridge answered but the lookup failed (e.g. rosapi isn't running): the robot is
     // reachable, we just can't tell whether the driver is up.
-    if (result.answered) return 'connected';
+    if (result.answered) return 'no-driver';
     // The connection looks open but nothing came back: it has gone dead (Wi-Fi dropped,
     // Pi rebooted...). Throw it away and start over rather than keep sending into it.
     if (result.error === 'timed out') this.bridge.reconnect();

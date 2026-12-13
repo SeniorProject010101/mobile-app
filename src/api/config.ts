@@ -5,7 +5,7 @@
 //
 // Starting robot address (see robotAddress.ts):
 //   - web: the same computer the page came from, port ROBOT_PORT
-//   - phone (Expo Go): the computer running Expo, port ROBOT_PORT
+//   - phone (Expo Go): Pi address from connect.sh, or set EXPO_PUBLIC_ROBOT_URL=mock for Expo host
 //   - to use a fixed address instead (e.g. the real robot), start Expo with
 //     EXPO_PUBLIC_ROBOT_URL=ws://<pi-ip>:9090
 // It can always be changed in the app's address box.
@@ -24,7 +24,7 @@ export const DRIVE_MSG_TYPE = 'geometry_msgs/msg/TwistStamped';
 export const TURN_RATE_AT_FULL_LOCK = 0.3;
 
 // Rear-wheel speed while ▲ / ▼ is held, in metres per second.
-export const DRIVE_SPEED_MPS = 4.0;
+export const DRIVE_SPEED_MPS = 0.5;
 
 // Front wheels turn at most this many degrees left or right of center.
 export const MAX_STEERING_ANGLE = 45;

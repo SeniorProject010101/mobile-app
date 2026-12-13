@@ -22,75 +22,19 @@ diagram and D-pad below it. Turn the phone sideways (or use a wide browser windo
 video fills the left side with the controls on the right. On narrow phones the D-pad shrinks
 a little so the wheel diagram still fits beside it.
 
-## Prerequisites
+## Drive the Pi
 
-- **Python 3.8+** (used only to create the virtual environment)
-- Optional, for running on a phone: the **Expo Go** app ([iOS](https://apps.apple.com/app/expo-go/id982107779) / [Android](https://play.google.com/store/apps/details?id=host.exp.exponent))
-
-You do **not** need Node.js installed globally. `requirements.txt` installs
-[`nodeenv`](https://pypi.org/project/nodeenv/), which puts Node.js and npm inside the virtual environment.
-
-## Setup (one time)
-
-macOS / Linux:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-nodeenv -p --node=lts        # installs Node.js + npm into .venv
-deactivate && source .venv/bin/activate   # reload so `node`/`npm` are on PATH
-npm install                  # installs React Native, Expo, TypeScript (from package.json)
-```
-
-Windows (PowerShell):
-
-```powershell
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-nodeenv -p --node=lts
-deactivate; .venv\Scripts\Activate.ps1
-npm install
-```
-
-## Run
-
-With the virtual environment activated:
-
-```bash
-npm run web        # opens the app in a browser window
-npm start          # shows a QR code: scan it with Expo Go on your phone
-npm run ios        # iOS Simulator (macOS + Xcode required)
-npm run android    # Android emulator (Android Studio required)
-```
+1. On the Pi run `./runServer.sh` from the robot folder. See the robot README for GPIO and Docker setup.
+2. On the computer with Node.js LTS installed, run `npm ci` once in this folder and then `npm start`.
+3. Connect the phone to the same trusted Wi-Fi, open the QR code in Expo Go and allow local network access.
+4. The phone starts at `ws://10.28.21.111:9090` from connect.sh. If the Pi prints a different Wi-Fi address, type its IP in the address box and submit. To keep a different address, set `EXPO_PUBLIC_ROBOT_URL=ws://192.168.1.50:9090` in .env.local with your Pi's IP and restart Expo.
+5. Wait for **Connected**. Hold ▲ or ▼ to drive and release to stop. After a disconnect, lift your fingers and press again. Video requires a separate camera node.
 
 ### Testing without the robot
 
-In a second terminal (venv activated), start the mock robot:
-
-```bash
-npm run mock-robot     # mock rosbridge on port 9090; prints each command
-```
-
-The app's connection light turns green and the video panel shows the mock's simulated
-camera: a road through a checkered field, seen from the car. Hold the arrows and the view
-moves and turns as the car would. The mock's terminal output prints each command.
-The mock is a stand-in for rosbridge, the car's driver node *and* the camera node on the Pi.
-
-**Robot address:** a rosbridge WebSocket address, `ws://<host>:9090`. The app picks a
-starting address automatically:
-
-- Web app: `ws://localhost:9090` (the same computer).
-- Phone in Expo Go: your computer's network address, e.g. `ws://192.168.1.20:9090`.
-  `localhost` would not work on the phone, because there it means the phone itself.
-  The mock robot prints this address when it starts ("Phones on the same Wi-Fi").
-- Real robot: type the Pi's address into the box, or start Expo with
-  `EXPO_PUBLIC_ROBOT_URL=ws://<pi-ip>:9090 npm start`. Typing just the IP
-  (`192.168.1.50`) also works; the app adds `ws://` and `:9090`.
-
-If the phone still can't connect: make sure it's on the same Wi-Fi as the computer, don't use
-`--tunnel` mode, and allow `node` through the macOS firewall if asked.
+Run `npm run mock-robot` in a second terminal. Use `npm run web` on the computer, or
+start Expo with `EXPO_PUBLIC_ROBOT_URL=mock npm start` to use the computer's address
+on the phone. You can also type the address printed by the mock server.
 
 ## Tests
 
@@ -111,17 +55,6 @@ WebSocket, which rosbridge turns into ROS topics. `robot-mock/server.js` is a wo
 Phone app ──WebSocket ws://<pi-ip>:9090──► rosbridge_server ──/cmd_vel──► car driver node ──► servo + motor
 ```
 
-**On the Pi** (ROS 2 Jazzy on Ubuntu 24.04; use `humble` on 22.04):
-
-```bash
-sudo apt install ros-jazzy-rosbridge-suite
-ros2 launch rosbridge_server rosbridge_websocket_launch.xml   # port 9090, also starts rosapi
-```
-
-plus a **car driver node** (not part of this repo) that subscribes to `/cmd_vel` and moves
-the steering servo and drive motor. This is the same topic and message the keyboard teleop
-script `src/api/app.py` uses.
-
 **What the app sends:**
 
 | What | Message |
@@ -130,7 +63,7 @@ script `src/api/app.py` uses.
 | Every command | `{"op": "publish", "topic": "/cmd_vel", "msg": {"header": {...}, "twist": {"linear": {"x": <m/s>, ...}, "angular": {"z": <rad/s>, ...}}}}` |
 | Every 2 s | `{"op": "call_service", "service": "/rosapi/subscribers", "args": {"topic": "/cmd_vel"}}` |
 
-- **`twist.linear.x`** is the speed: `1.0` m/s forward, `-1.0` backward, `0` stopped
+- **`twist.linear.x`** is the speed: `0.5` m/s forward, `-0.5` backward, `0` stopped
   (`DRIVE_SPEED_MPS` in `config.ts`).
 - **`twist.angular.z`** is a yaw rate in rad/s and follows the ROS convention: **positive = left**.
   The app shows the wheel angle in degrees with negative = left and scales it so full lock (±45°)

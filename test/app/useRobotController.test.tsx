@@ -541,7 +541,7 @@ describe('safety stops', () => {
 });
 
 describe('dead connections', () => {
-  it('a link that goes silent mid-drive is replaced, and the held arrow keeps driving on the new one', async () => {
+  it('a link that goes silent mid-drive is replaced, and movement requires a fresh press', async () => {
     const { result } = await setup();
     await run(() => result.current.setArrows(hold('up')));
     fake.socket().silenced = true; // Wi-Fi drops: the socket still looks open, nothing comes back
@@ -556,8 +556,8 @@ describe('dead connections', () => {
     expect(result.current.connection).toBe('connected');
     expect(fake.sent.filter((m) => m.socket === 0)).toHaveLength(sentOnDeadLink); // nothing more on the dead link
     const onNewLink = fake.sent.filter((m) => m.socket === 1 && m.op === 'publish');
-    expect(onNewLink.length).toBeGreaterThan(0);
-    expect(onNewLink.every((m) => m.msg.twist.linear.x > 0)).toBe(true); // still driving forward
+    expect(result.current.driving).toBe(false);
+    expect(onNewLink.every((m) => m.msg.twist.linear.x === 0)).toBe(true);
   });
 
   it('an address that never answers shows "disconnected" instead of "checking" forever', async () => {

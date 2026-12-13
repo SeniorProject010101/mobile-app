@@ -15,7 +15,10 @@ const deviceInfo = Constants as unknown as { expoConfig: { hostUri?: string } | 
 const COMPUTER_IP = '192.168.1.20';
 const LOCALHOST_WARNING = /On a phone, "localhost" means the phone itself/;
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  delete process.env.EXPO_PUBLIC_ROBOT_URL;
+  jest.restoreAllMocks();
+});
 
 async function renderOn(platform: 'ios' | 'android' | 'web', hostUri?: string) {
   jest.replaceProperty(Platform, 'OS', platform);
@@ -31,6 +34,17 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const urlInput = () => screen.getByPlaceholderText('ws://robot-ip:9090');
 
 describe.each(['ios', 'android'] as const)('in Expo Go on %s', (platform) => {
+  beforeEach(() => {
+    process.env.EXPO_PUBLIC_ROBOT_URL = 'mock';
+  });
+
+  it('uses the Pi for drive and camera by default', async () => {
+    delete process.env.EXPO_PUBLIC_ROBOT_URL;
+    const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
+    expect(fake.driveSockets()[0].url).toBe('ws://10.28.21.111:9090');
+    expect(fake.cameraSockets()[0].url).toBe('ws://10.28.21.111:9090');
+  });
+
   it("connects to the mock robot on the computer, not to the phone's own localhost", async () => {
     const fake = await renderOn(platform, `${COMPUTER_IP}:8081`);
 
