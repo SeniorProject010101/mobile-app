@@ -1,0 +1,29 @@
+
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Autonomous Robot - Mobile App",
+  "entryPoints": ["src", "App.tsx"],
+  "entryPointStrategy": "expand",
+  "tsconfig": "tsconfig.json",
+
+  "out": "build/docs",
+  "readme": "README.md",
+
+  "excludePrivate": false,
+  "excludeProtected": false,
+  "excludeInternal": false,
+  "excludeNotDocumented": false,
+  "excludeExternals": true,
+
+  "exclude": [
+    "**/node_modules/**",
+    "**/test/**",
+    "**/__mocks__/**",
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ],
+
+  "disableSources": false,
+  "githubPages": true,
+  "includeVersion": true
+}

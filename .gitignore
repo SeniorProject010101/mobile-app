@@ -46,3 +46,6 @@ yarn-error.*
 # Python virtual environment
 .venv/
 __pycache__/
+
+# Generated documentation
+/build/docs/

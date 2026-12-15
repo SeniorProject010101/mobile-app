@@ -10,7 +10,8 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.1",
-    "react-native-web": "^0.21.4"
+    "react-native-web": "^0.21.4",
+    "react-native-webview": "14.0.1"
   },
   "devDependencies": {
     "@testing-library/react-native": "^14.1.0",
@@ -20,6 +21,7 @@
     "@types/ws": "^8.18.1",
     "jest": "~30.5.2",
     "jest-expo": "~58.0.14",
+    "typedoc": "^0.28.20",
     "typescript": "~6.0.3",
     "ws": "^8.18.3"
   },
@@ -31,7 +33,8 @@
     "mock-robot": "node robot-mock/server.js",
     "test": "jest",
     "test:build": "jest --config test/build/jest.config.js",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p test"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "docs": "typedoc"
   },
   "private": true
 }
